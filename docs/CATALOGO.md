@@ -14,7 +14,7 @@ Este documento é o ponto de entrada do projeto. Atualize-o em cada alteração 
 | `app/src/main/java/dev/lumna/emma/core/Terminal.java` | Comandos, limite de saída, timeout e cancelamento |
 | `app/src/test/` | Testes de arquivos, shell, execução e aprovações com provedor simulado |
 | `gradlew`, `gradle/wrapper/` | Build reproduzível com Gradle 8.9 |
-| `.github/workflows/android.yml` | Testes, lint, build e artefato APK |
+| `.github/workflows/android.yml` | Testes, lint, build e artefato APK; SDK com pacotes explícitos |
 | `docs/ARQUITETURA.md` | Decisões e contratos atuais |
 | `docs/TESTE_ANDROID.md` | Testes manuais e limitações de validação |
 
