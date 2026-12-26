@@ -1,6 +1,6 @@
 # Emma · Android
 
-Chat agêntico nativo para Android, com projetos locais, agentes configuráveis e execução de ferramentas com permissões. Primeira base funcional, versão **0.1.0**; não representa a conclusão de todas as capacidades planejadas.
+Chat agêntico nativo para Android, com projetos locais, agentes configuráveis e execução de ferramentas com permissões. Primeira base funcional, versão **0.1.1**; não representa a conclusão de todas as capacidades planejadas.
 
 ## Instalar
 
@@ -22,10 +22,10 @@ Use um servidor com `/chat/completions` e ferramentas no formato compatível com
 
 ## O que já existe no código
 
-- Uma conversa para texto, histórias, planos e código, com histórico local por projeto.
+- Uma conversa para texto, histórias, planos e código, com histórico local por projeto. Histórias podem ser entregues diretamente no chat; não exigem criar arquivos nem pedir autorização para escrever a resposta.
 - Cadastro de vários agentes: personalidade/system prompt, modelo, endpoint, chave, nível de permissão e servidor MCP próprios.
 - Loop de chamadas de ferramentas: até 18 requisições de modelo e 36 ferramentas por execução, compartilhadas entre agentes; até duas camadas de delegação, sequenciais.
-- Três níveis máximos de permissão. Escritas, terminal, criação de ferramentas e MCP sempre precisam de confirmação individual. Nenhum agente pode elevar a permissão herdada.
+- Três níveis máximos de permissão. Nos níveis 1 e 2, salvar arquivos dentro do projeto não abre pop-ups por padrão. A opção **Pedir confirmação antes de salvar cada arquivo** reativa esse controle por agente. Terminal, criação de ferramentas e MCP mantêm confirmação individual. Nenhum agente pode elevar a permissão herdada.
 - Pop-ups de perguntas e aprovação; negar ou fechar um pedido nunca equivale a permitir.
 - Listagem, leitura, escrita, editor e busca local por trechos, com fonte do trecho. RAG **lexical**, sem embeddings nesta etapa.
 - Catálogo de arquivos atualizado automaticamente após escritas pelas ferramentas/editor e após comandos de terminal concluídos; plano e continuidade narrativa em arquivos de projeto.
@@ -42,8 +42,10 @@ Use um servidor com `/chat/completions` e ferramentas no formato compatível com
 | Nível | Pode solicitar |
 |---|---|
 | 0 · Consulta | Listar, ler e pesquisar arquivos; perguntar; delegar com o mesmo teto |
-| 1 · Arquivos | Tudo acima + escrever arquivos e acessar MCP com aprovação |
+| 1 · Arquivos | Tudo acima + salvar no projeto sem pop-up por padrão; MCP pede aprovação |
 | 2 · Terminal | Tudo acima + comandos shell e criação/execução de ferramentas com aprovação |
+
+Agentes existentes sem a nova opção `confirmWrites` usam escrita sem confirmação nos níveis 1 e 2. O nível 0 continua somente consulta; nenhum nível existente é elevado automaticamente. Para ativar a confirmação individual, abra **Agentes → agente → Editar configuração** e marque a opção de confirmação de escrita. Delegados herdam a confirmação quando a coordenadora a exige.
 
 O terminal usa `/system/bin/sh` com o UID do aplicativo. Isso **não** oferece root, acesso irrestrito ao Android ou Termux. O diretório inicial do shell **não é uma barreira de segurança**: uma ação aprovada pode acessar todo o sandbox do app e a rede. MCP executa no servidor remoto e tem o alcance desse servidor; o pop-up identifica o endereço, ferramenta e argumentos. Dados enviados ao modelo não podem conceder permissões.
 

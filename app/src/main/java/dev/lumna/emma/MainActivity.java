@@ -166,7 +166,9 @@ public final class MainActivity extends Activity implements Engine.Listener {
         EditText model=field(body,"Nome exato do modelo",original.optString("model"));
         EditText key=field(body,"Chave da API (opcional)",original.optString("key"));key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         body.addView(text("Permissões máximas deste agente",14,INK));
-        Spinner permission=new Spinner(this);String[] levels={"0 · Consulta de arquivos","1 · Arquivos e MCP com aprovação","2 · Terminal e ferramentas com aprovação"};permission.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,levels));permission.setSelection(original.optInt("level",0));body.addView(permission);
+        Spinner permission=new Spinner(this);String[] levels={"0 · Consulta de arquivos","1 · Salvar no projeto; MCP pede permissão","2 · Acima + terminal com aprovação"};permission.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,levels));permission.setSelection(original.optInt("level",0));body.addView(permission);
+        CheckBox confirmWrites=new CheckBox(this);confirmWrites.setText("Pedir confirmação antes de salvar cada arquivo");confirmWrites.setTextColor(INK);confirmWrites.setChecked(original.optBoolean("confirmWrites",false));body.addView(confirmWrites);
+        body.addView(text("Nos níveis 1 e 2, arquivos do projeto são salvos sem perguntas por padrão. Marque a opção acima para confirmar cada escrita. Conversas e histórias podem ser respondidas direto no chat.",12,MUTED));
         EditText mcp=field(body,"MCP HTTP · protocolo 2025-11-25 (opcional)",original.optString("mcp"));
         EditText mcpKey=field(body,"Token Bearer MCP (opcional)",original.optString("mcpKey"));mcpKey.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         body.addView(text("A conversa e os trechos recuperados são enviados ao servidor configurado. HTTP é permitido apenas para IPs privados/localhost. A chave fica cifrada pelo Android Keystore. Inferência embarcada, imagem/vídeo gerados e áudio generativo ainda estão pendentes.",12,MUTED));
@@ -176,7 +178,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
                 if(name.getText().toString().trim().isEmpty()) throw new IOException("Informe o nome do agente");
                 if(!url.getText().toString().trim().isEmpty()) Network.endpoint(url.getText().toString().trim(),"");
                 if(!mcp.getText().toString().trim().isEmpty()) Network.endpoint(mcp.getText().toString().trim(),"");
-                engine.saveAgent(Store.j("id",original.optString("id"),"name",name.getText().toString().trim(),"prompt",prompt.getText().toString(),"url",url.getText().toString().trim(),"model",model.getText().toString().trim(),"key",key.getText().toString().trim(),"level",permission.getSelectedItemPosition(),"mcp",mcp.getText().toString().trim(),"mcpKey",mcpKey.getText().toString().trim()));dialog.dismiss();
+                engine.saveAgent(Store.j("id",original.optString("id"),"name",name.getText().toString().trim(),"prompt",prompt.getText().toString(),"url",url.getText().toString().trim(),"model",model.getText().toString().trim(),"key",key.getText().toString().trim(),"level",permission.getSelectedItemPosition(),"confirmWrites",confirmWrites.isChecked(),"mcp",mcp.getText().toString().trim(),"mcpKey",mcpKey.getText().toString().trim()));dialog.dismiss();
             } catch(Exception e) {error(e);}
         });
     }

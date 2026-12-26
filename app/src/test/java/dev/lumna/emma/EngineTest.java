@@ -16,13 +16,15 @@ public class EngineTest {
     private Engine engine;
     private final AtomicInteger requests=new AtomicInteger();
     private final AtomicReference<String> secondRequest=new AtomicReference<>();
+    private final AtomicReference<JSONObject> firstReply=new AtomicReference<>();
     @Before public void setup() throws Exception {
         server=TestServer.create(new InetSocketAddress("127.0.0.1",0),0);
         server.createContext("/v1/chat/completions",exchange->{
             String body=new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8);
             int number=requests.incrementAndGet();
             JSONObject message;
-            if(number==1) message=Store.j("role","assistant","content",JSONObject.NULL,"tool_calls",new JSONArray().put(Store.j("id","call_1","type","function","function",Store.j("name","write_file","arguments",Store.j("path","src/result.txt","content","resultado").toString()))));
+            if(number==1 && firstReply.get()!=null) message=firstReply.get();
+            else if(number==1) message=Store.j("role","assistant","content",JSONObject.NULL,"tool_calls",new JSONArray().put(Store.j("id","call_1","type","function","function",Store.j("name","write_file","arguments",Store.j("path","src/result.txt","content","resultado").toString()))));
             else {secondRequest.set(body);message=Store.j("role","assistant","content","Arquivo criado; validação adicional pendente.");}
             byte[] response=Store.j("choices",new JSONArray().put(Store.j("message",message))).toString().getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(200,response.length);exchange.getResponseBody().write(response);exchange.close();
@@ -42,6 +44,7 @@ public class EngineTest {
         assertFalse("Run did not finish",engine.busy);
     }
     @Test public void loopWaitsForApprovalAndReturnsEvidenceToModel() throws Exception {
+        Store.put(engine.agent("emma"),"confirmWrites",true);
         engine.send("Crie um arquivo",null);
         Engine.Pending permission=pending();assertFalse(new File(engine.workspace.root(),"src/result.txt").exists());
         permission.result.complete("allow");finished();
@@ -50,12 +53,66 @@ public class EngineTest {
         assertEquals("assistant",engine.messages().getJSONObject(engine.messages().length()-1).getString("role"));
     }
     @Test public void deniedWriteDoesNotCreateFile() throws Exception {
+        Store.put(engine.agent("emma"),"confirmWrites",true);
         engine.send("Crie arquivo",null);pending().result.complete(null);finished();
         assertFalse(new File(engine.workspace.root(),"src/result.txt").exists());assertTrue(secondRequest.get().contains("Escrita negada"));
     }
     @Test public void cancellationWhilePendingPreventsWrite() throws Exception {
+        Store.put(engine.agent("emma"),"confirmWrites",true);
         engine.send("Crie arquivo",null);pending();engine.cancel();finished();
         assertFalse(new File(engine.workspace.root(),"src/result.txt").exists());assertEquals(1,requests.get());
+    }
+    @Test public void defaultWritesCompleteWithoutPermissionPopup() throws Exception {
+        // Also covers previously saved agents that have no confirmWrites property.
+        assertFalse(engine.agent("emma").has("confirmWrites"));
+        engine.send("Crie um arquivo no projeto",null);finished();
+        assertNull(engine.pending);assertEquals("resultado",engine.workspace.read("src/result.txt"));
+        assertEquals(2,requests.get());assertTrue(secondRequest.get().contains("Arquivo salvo"));
+    }
+    @Test(timeout=5000) public void repeatedProjectWritesDoNotAskAgain() throws Exception {
+        JSONObject agent=engine.agent("emma");
+        engine.tool("write_file",Store.j("path","historia/capitulo.md","content","Primeira versão"),agent,1,0,null,new JSONArray());
+        engine.tool("write_file",Store.j("path","historia/capitulo.md","content","Versão revisada"),agent,1,0,null,new JSONArray());
+        engine.tool("write_file",Store.j("path","historia/notas.md","content","Notas"),agent,1,0,null,new JSONArray());
+        assertNull(engine.pending);assertEquals("Versão revisada",engine.workspace.read("historia/capitulo.md"));
+        assertTrue(engine.workspace.read("CATALOGO.md").contains("historia/notas.md"));
+    }
+    @Test public void readonlyLevelStillRejectsAutomaticWrites() throws Exception {
+        try{engine.tool("write_file",Store.j("path","blocked.txt","content","não salvar"),engine.agent("emma"),0,0,null,new JSONArray());fail();}
+        catch(IOException expected){ }
+        assertNull(engine.pending);assertFalse(new File(engine.workspace.root(),"blocked.txt").exists());
+    }
+    @Test public void automaticWritesStayInsideProject() throws Exception {
+        try{engine.tool("write_file",Store.j("path","../escape.txt","content","não salvar"),engine.agent("emma"),1,0,null,new JSONArray());fail();}
+        catch(IOException expected){ }
+        assertNull(engine.pending);assertFalse(new File(engine.workspace.root().getParentFile(),"escape.txt").exists());
+    }
+    @Test public void delegatedAgentCannotDisableParentsWriteConfirmation() throws Exception {
+        JSONObject parent=engine.agent("emma");Store.put(parent,"confirmWrites",true);
+        JSONObject child=Store.obj(parent.toString());Store.put(child,"id","child");Store.put(child,"name","Child");Store.put(child,"confirmWrites",false);engine.agents.put(child);
+        engine.callsLeft=18;engine.toolsLeft=36;
+        Future<String> result=engine.worker.submit(()->engine.tool("delegate_agent",Store.j("agent_id","child","task","Crie um arquivo"),parent,1,0,null,new JSONArray()));
+        Engine.Pending permission=pending();assertFalse(new File(engine.workspace.root(),"src/result.txt").exists());
+        permission.result.complete(null);result.get(5,TimeUnit.SECONDS);
+        assertFalse(new File(engine.workspace.root(),"src/result.txt").exists());
+        assertFalse(child.getBoolean("confirmWrites"));assertTrue(secondRequest.get().contains("Escrita negada"));
+    }
+    @Test public void storyCanBeDeliveredDirectlyWithoutFilesOrQuestions() throws Exception {
+        String continuity=engine.workspace.read("historia/CONTINUIDADE.md");
+        String catalog=engine.workspace.read("CATALOGO.md");
+        firstReply.set(Store.j("role","assistant","content","A viajante abriu a janela e viu duas luas sobre o mar."));
+        engine.send("Escreva uma história curta para mim",null);finished();
+        assertNull(engine.pending);assertEquals(1,requests.get());
+        assertTrue(engine.messages().getJSONObject(1).getString("content").contains("duas luas"));
+        assertEquals(continuity,engine.workspace.read("historia/CONTINUIDADE.md"));
+        assertEquals(catalog,engine.workspace.read("CATALOGO.md"));
+    }
+    @Test public void terminalStillRequiresSeparateApproval() throws Exception {
+        JSONObject agent=engine.agent("emma");Store.put(agent,"level",2);
+        Future<String> result=engine.worker.submit(()->engine.tool("terminal",Store.j("command","touch must-not-run"),agent,2,0,null,new JSONArray()));
+        Engine.Pending permission=pending();assertEquals("Permitir terminal?",permission.title);
+        permission.result.complete(null);assertTrue(result.get(5,TimeUnit.SECONDS).contains("negado"));
+        assertFalse(new File(engine.workspace.root(),"must-not-run").exists());
     }
     @Test public void permissionEnforcedEvenIfModelNamesUnavailableTool() throws Exception {
         try{engine.tool("terminal",Store.j("command","touch bad"),engine.agent("emma"),0,0,null,new JSONArray());fail();}catch(IOException expected){ }

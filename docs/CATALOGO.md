@@ -18,6 +18,15 @@ Este documento é o ponto de entrada do projeto. Atualize-o em cada alteração 
 | `docs/ARQUITETURA.md` | Decisões e contratos atuais |
 | `docs/TESTE_ANDROID.md` | Testes manuais e limitações de validação |
 
+## Atualização 0.1.1
+
+- Histórias e conversa são respondidas direto no chat; o prompt não exige arquivos de continuidade para cada mensagem.
+- Escritas no projeto são automáticas nos níveis 1 e 2. A confirmação por arquivo é opcional (`confirmWrites`, padrão desativado também para perfis antigos). O nível de permissão salvo é preservado.
+- A confirmação exigida pela coordenadora é herdada pelos agentes delegados; não modifica o perfil salvo do delegado.
+- Terminal, registro de ferramentas e MCP mantêm suas confirmações próprias.
+- Tela de agentes explica o alcance da escrita e permite reativar a confirmação individual.
+- Versão Android incrementada para 0.1.1 (código 2); regressões de permissões e fluxo de história incluídas na suite do CI.
+
 ## Etapas
 
 1. **Base implementada e compilada; testes em aparelho pendentes:** Android nativo, chat único, vários agentes, loop limitado, projetos, permissões, ferramentas, contexto lexical, visão por provedor, voz Android, MCP parcial e CI.
@@ -29,4 +38,4 @@ Este documento é o ponto de entrada do projeto. Atualize-o em cada alteração 
 
 ## Validação
 
-Validação local: 18 testes passaram, lint sem erros e APK de depuração gerado. Resultados e limites desta entrega são registrados em `docs/TESTE_ANDROID.md`. CI é a evidência para o APK do commit correspondente. Chamadas reais de provedores, qualidade narrativa, desempenho em celular e integrações MCP externas exigem testes adicionais.
+Validação local da base 0.1.0: 18 testes passaram, lint sem erros e APK de depuração gerado. Resultados e limites desta entrega são registrados em `docs/TESTE_ANDROID.md`. CI é a evidência para o APK do commit correspondente. Chamadas reais de provedores, qualidade narrativa, desempenho em celular e integrações MCP externas exigem testes adicionais.
