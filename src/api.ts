@@ -1,0 +1,53 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+export type Provider = { id: string; name: string; kind: string; base_url: string; has_key?: boolean };
+export type Model = {
+  id: string; provider_id: string; name: string; price_in: number; price_out: number;
+  price_cache_read: number; price_cache_write: number; max_output: number; reasoning: boolean;
+};
+export type Profile = { id: string; key: string; name: string; persona: string; model_id: string | null; effort: string };
+export type Project = { id: string; name: string; instructions: string; folder: string };
+export type Conversation = { id: string; project_id: string; title: string; profile_id: string };
+export type Message = { id: string; conversation_id: string; task_id: string | null; role: string; text: string };
+export type Status = "running" | "done" | "failed" | "stopped" | "interrupted" | "paused_budget";
+export type Task = {
+  id: string; conversation_id: string; project_id: string; request: string; status: Status;
+  error: string | null; warning: string | null; limit_usd: number; cost_usd: number; created_at: string;
+};
+export type Action = { id: string; task_id: string; tool: string; target: string; ok: boolean; detail: string };
+export type Memory = { work_instructions: string; status: string; where_stopped: string };
+export type MemoryItem = { id: string; project_id: string; text: string; done: boolean };
+export type Rec = { id: string; project_id: string; kind: string; name: string; content: string };
+export type FileInfo = { path: string; size: number };
+
+export type Boot = {
+  projects: Project[]; providers: Provider[]; models: Model[]; profiles: Profile[];
+  task_limit_usd: number; idle_secs: number; vault: { persistent: boolean; text: string };
+};
+export type ProjectData = {
+  conversations: Conversation[]; memory: Memory; items: MemoryItem[]; records: Rec[]; base_files: string[];
+  tasks: Task[]; files: FileInfo[]; spending: { project: number; total: number; month: number };
+};
+export type ConversationData = { messages: Message[]; tasks: Task[]; actions: Action[] };
+
+export type LumnaEvent =
+  | { type: "task"; task: Task }
+  | { type: "delta"; task_id: string; text: string }
+  | { type: "replace"; task_id: string; text: string }
+  | { type: "activity"; task_id: string; text: string }
+  | { type: "action"; action: Action }
+  | { type: "memory"; project_id: string };
+
+export const call = <T = void>(cmd: string, args: object = {}) => invoke<T>("lumna", { cmd, args });
+export const onEvent = (f: (e: LumnaEvent) => void) => listen<LumnaEvent>("lumna", (e) => f(e.payload));
+
+/** No Android, uma notificação fixa mantém a tarefa viva com o app em segundo plano. */
+export function keepAlive(on: boolean) {
+  const w = window as unknown as { LumnaAndroid?: { keepAlive(on: boolean): void } };
+  w.LumnaAndroid?.keepAlive(on);
+}
+
+export const isAndroid = /Android/.test(navigator.userAgent);
+export const usd = (v: number) =>
+  "US$ " + v.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: v < 1 ? 4 : 2 });

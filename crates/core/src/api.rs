@@ -1,0 +1,197 @@
+//! Porta única entre a tela e o núcleo.
+
+use crate::db::new_id;
+use crate::engine::Start;
+use crate::model::*;
+use crate::{err, files, Engine, Error, Result};
+use base64::Engine as _;
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+fn s<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
+    a[k].as_str().ok_or_else(|| Error(format!("Falta o campo {k}.")))
+}
+fn de<T: DeserializeOwned>(v: &Value) -> Result<T> {
+    Ok(serde_json::from_value(v.clone())?)
+}
+
+pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
+    let db = &e.db;
+    Ok(match cmd {
+        "boot" => {
+            let mut providers = vec![];
+            for p in db.providers()? {
+                let mut v = serde_json::to_value(&p)?;
+                // A chave nunca volta para a tela, só a informação de que existe.
+                v["has_key"] = json!(e.secrets.get(&p.id)?.is_some());
+                providers.push(v);
+            }
+            json!({
+                "projects": db.projects()?, "providers": providers, "models": db.models()?, "profiles": db.profiles()?,
+                "task_limit_usd": db.task_limit(), "idle_secs": db.idle_secs(),
+                "vault": {"persistent": e.secrets.persistent(), "text": e.secrets.describe()},
+            })
+        }
+        "project_create" => json!(e.create_project(s(a, "name")?, a["instructions"].as_str().unwrap_or(""), a["folder"].as_str())?),
+        "project_update" => {
+            let p = db.project(s(a, "id")?)?;
+            json!(db.save_project(&p.id, s(a, "name")?, s(a, "instructions")?, &p.folder)?)
+        }
+        // Só tira da lista. A pasta e os arquivos continuam no aparelho.
+        "project_delete" => {
+            db.soft_delete("projects", s(a, "id")?)?;
+            Value::Null
+        }
+        "project_open" => {
+            let id = s(a, "id")?;
+            let (project, total, month) = db.spending(id)?;
+            json!({
+                "conversations": db.conversations(id)?, "memory": db.memory(id)?, "items": db.memory_items(id)?,
+                "records": db.records(id)?, "base_files": db.base_files(id)?, "tasks": db.tasks(id, 50)?,
+                "files": e.root(id).and_then(|r| files::list(&r)).unwrap_or_default(),
+                "spending": {"project": project, "total": total, "month": month},
+            })
+        }
+        "conversation_create" => {
+            let profile = db.profiles()?.into_iter().next().ok_or(Error("Nenhum perfil cadastrado.".into()))?;
+            let pid = a["profile_id"].as_str().unwrap_or(&profile.id);
+            json!(db.save_conversation(&new_id(), s(a, "project_id")?, "", pid)?)
+        }
+        "conversation_rename" => {
+            let c = db.conversation(s(a, "id")?)?;
+            json!(db.save_conversation(&c.id, &c.project_id, s(a, "title")?, &c.profile_id)?)
+        }
+        "conversation_delete" => {
+            let id = s(a, "id")?;
+            for t in db.conversation_tasks(id)?.iter().filter(|t| t.status == "running") {
+                e.stop(&t.id);
+            }
+            db.soft_delete("conversations", id)?;
+            Value::Null
+        }
+        "conversation_open" => {
+            let id = s(a, "id")?;
+            let tasks = db.conversation_tasks(id)?;
+            let mut actions = vec![];
+            for t in &tasks {
+                actions.extend(db.actions(&t.id)?);
+            }
+            json!({"messages": db.messages(id)?, "tasks": tasks, "actions": actions})
+        }
+        "send" => json!(e.start(Start {
+            conversation_id: s(a, "conversation_id")?,
+            text: s(a, "text")?,
+            profile_id: s(a, "profile_id")?,
+            parent_id: None,
+        })?),
+        "task_stop" => {
+            e.stop(s(a, "id")?);
+            Value::Null
+        }
+        "task_resume" => json!(e.resume(s(a, "id")?, a["extra_usd"].as_f64().unwrap_or(0.0))?),
+        "memory_save" => {
+            db.save_memory(s(a, "project_id")?, &de(&a["memory"])?)?;
+            Value::Null
+        }
+        "memory_item_save" => {
+            let mut i: MemoryItem = de(&a["item"])?;
+            if i.id.is_empty() {
+                i.id = new_id();
+            }
+            db.save_memory_item(&i)?;
+            json!(i)
+        }
+        "record_save" => {
+            let mut r: Record = de(&a["record"])?;
+            if r.name.trim().is_empty() {
+                return err("A ficha precisa de um nome.");
+            }
+            if r.id.is_empty() {
+                r.id = new_id();
+            }
+            db.save_record(&r)?;
+            json!(r)
+        }
+        "delete" => {
+            let t = s(a, "table")?;
+            if !["memory_items", "records", "providers", "models"].contains(&t) {
+                return err("Exclusão não permitida.");
+            }
+            let id = s(a, "id")?;
+            if t == "providers" {
+                e.secrets.delete(id)?;
+            }
+            db.soft_delete(t, id)?;
+            Value::Null
+        }
+        "file_read" => json!(files::read_text(&e.root(s(a, "project_id")?)?, s(a, "path")?)?),
+        "file_write" => {
+            json!(files::write_bytes(&e.root(s(a, "project_id")?)?, s(a, "path")?, s(a, "content")?.as_bytes())?)
+        }
+        "file_import" => {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(s(a, "base64")?)
+                .map_err(|_| Error("Arquivo inválido.".into()))?;
+            json!(e.import_file(s(a, "project_id")?, s(a, "path")?, &bytes)?)
+        }
+        "file_base" => {
+            db.set_base_file(s(a, "project_id")?, s(a, "path")?, a["on"].as_bool().unwrap_or(false))?;
+            Value::Null
+        }
+        "project_export" => {
+            let z = files::export_zip(&e.root(s(a, "id")?)?)?;
+            json!(base64::engine::general_purpose::STANDARD.encode(z))
+        }
+        "provider_save" => {
+            let mut p: Provider = de(&a["provider"])?;
+            p.base_url = p.base_url.trim().trim_end_matches('/').into();
+            if p.name.trim().is_empty() || !(p.base_url.starts_with("https://") || p.base_url.starts_with("http://")) {
+                return err("Preencha o nome e um endereço que comece com https:// ou http://.");
+            }
+            if p.id.is_empty() {
+                p.id = new_id();
+            }
+            // Trocar o endereço sem trocar a chave mandaria a chave antiga para outro lugar.
+            let key = a["key"].as_str().map(str::trim).filter(|k| !k.is_empty());
+            if let Ok(old) = db.provider(&p.id) {
+                if old.base_url != p.base_url && key.is_none() && e.secrets.get(&p.id)?.is_some() {
+                    return err("O endereço mudou. Digite a chave de novo para confirmar que ela vai para lá.");
+                }
+            }
+            if let Some(k) = key {
+                e.secrets.set(&p.id, k)?;
+            }
+            db.save_provider(&p)?;
+            json!(p)
+        }
+        "model_save" => {
+            let mut m: Model = de(&a["model"])?;
+            m.name = m.name.trim().into();
+            let prices = [m.price_in, m.price_out, m.price_cache_read, m.price_cache_write];
+            if m.name.is_empty() || m.max_output < 256 || prices.iter().any(|p| !p.is_finite() || *p < 0.0) {
+                return err("Preencha o modelo, os preços (0 se for gratuito) e o máximo de saída.");
+            }
+            if m.id.is_empty() {
+                m.id = new_id();
+            }
+            db.save_model(&m)?;
+            json!(m)
+        }
+        "profile_save" => {
+            db.save_profile(&de(&a["profile"])?)?;
+            Value::Null
+        }
+        "settings_save" => {
+            let limit = a["task_limit_usd"].as_f64().filter(|v| (0.01..=1000.0).contains(v));
+            let idle = a["idle_secs"].as_u64().filter(|v| (10..=900).contains(v));
+            let (Some(l), Some(i)) = (limit, idle) else {
+                return err("Use um limite entre US$ 0,01 e 1000 e uma espera entre 10 e 900 segundos.");
+            };
+            db.set_setting("task_limit_usd", &l.to_string())?;
+            db.set_setting("idle_secs", &i.to_string())?;
+            Value::Null
+        }
+        _ => return err(format!("Comando desconhecido: {cmd}")),
+    })
+}

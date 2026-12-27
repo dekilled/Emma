@@ -1,0 +1,51 @@
+"""Passos do teste de tela no Linux, por WebDriver. Chamado por linux.sh."""
+import base64, json, os, sys, time, urllib.error, urllib.request
+D='http://127.0.0.1:4444'
+def rq(m,p,b=None):
+    r=urllib.request.Request(D+p,method=m,data=None if b is None else json.dumps(b).encode(),headers={'content-type':'application/json'})
+    try: return json.load(urllib.request.urlopen(r,timeout=60))['value']
+    except urllib.error.HTTPError as e: raise SystemExit(f'{p} {e.read().decode()[:500]}')
+s=rq('POST','/session',{'capabilities':{'alwaysMatch':{'tauri:options':{'application':os.environ['LUMNA_BIN']}}}})['sessionId']
+S='/session/'+s
+js=lambda c,*a: rq('POST',S+'/execute/sync',{'script':c,'args':list(a)})
+def wait(c,t=25):
+    e=time.time()+t
+    while time.time()<e:
+        v=js('return '+c)
+        if v: return v
+        time.sleep(.2)
+    shot('falha'); raise SystemExit('esperando: '+c+'\n'+js('return document.body.innerText'))
+def shot(n): open(f"{os.environ['SHOTS']}/{n}.png",'wb').write(base64.b64decode(rq('GET',S+'/screenshot')))
+def el(css): return list(rq('POST',S+'/element',{'using':'css selector','value':css}).values())[0]
+def xp(x): return list(rq('POST',S+'/element',{'using':'xpath','value':x}).values())[0]
+def click(e): rq('POST',S+f'/element/{e}/click',{})
+def typ(e,t): rq('POST',S+f'/element/{e}/value',{'text':t})
+def clear(e): rq('POST',S+f'/element/{e}/clear',{})
+btn=lambda t: click(xp(f'//button[normalize-space(.)="{t}"]'))
+end=lambda: rq('DELETE',S)
+
+if sys.argv[1] == 'criar':
+    wait('document.body.innerText.includes("Falta a chave")'); shot('01-inicio')
+    btn('Cadastrar chave'); wait('document.querySelector(".sheet")')
+    i=xp('//span[text()="Endereço da API"]/following-sibling::input'); clear(i); typ(i,'http://127.0.0.1:8099')
+    typ(el('input[type=password]'),'sk-gui-teste'); btn('Salvar provedor'); wait('document.body.innerText.includes("Salvo")||document.querySelector(".form-error")'); shot('02-config')
+    print('config:',js('return document.querySelector(".sheet .form-error")?.innerText ?? "ok"'), '|', js('return document.querySelector(".sheet section p").innerText'))
+    click(el('.sheet header button')); time.sleep(.5)
+    click(el('[aria-label="Novo projeto"]')); wait('document.querySelector(".sheet input")')
+    typ(xp('//span[text()="Nome"]/following-sibling::input'),'O Farol'); typ(el('.sheet textarea'),'Romance no litoral.'); btn('Criar projeto')
+    wait('document.querySelector(".title strong").innerText=="O Farol"&&!document.querySelector(".sheet")')
+    typ(el('.box textarea'),'manda ver no cap 1'); click(el('.send'))
+    wait('document.body.innerText.includes("O próximo é a chegada ao farol")&&!document.querySelector(".working")'); time.sleep(.5); shot('03-chat')
+    click(el('[aria-label="Memória e arquivos"]')); wait('document.querySelector(".panel textarea")?.value.includes("Lívia vai ao farol")'); shot('04-memoria')
+    print(js('return document.querySelector(".receipts").innerText')); end()
+else:
+    wait('document.querySelector(".title strong")?.innerText=="O Farol"&&document.body.innerText.includes("O próximo é a chegada")')
+    click(el('[aria-label="Nova conversa"]')); wait('document.querySelector(".hello")')
+    assert js('return !document.body.innerText.includes("Falta a chave")'), 'a chave sumiu ao reabrir'
+    typ(el('.box textarea'),'onde paramos?'); click(el('.send'))
+    wait('document.body.innerText.includes("Agora a Lívia vai ao farol")'); print('ONDE PARAMOS: ok')
+    typ(el('.box textarea'),'faz devagar'); click(el('.send')); wait('document.querySelector(".working")'); shot('05-trabalhando')
+    js('document.querySelector(".working button").click()'); wait('document.body.innerText.includes("Continuar de onde parou")'); print('parar: ok')
+    rq('POST',S+'/window/rect',{'width':400,'height':820}); time.sleep(1); shot('06-celular')
+    click(el('[aria-label="Abrir menu"]')); time.sleep(.5); shot('07-menu')
+    js('history.back()'); time.sleep(.5); assert js('return document.querySelector(".app").dataset.view==""'), 'voltar não fechou o menu'; end()

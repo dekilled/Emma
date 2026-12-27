@@ -1,0 +1,29 @@
+"""Provedor simulado no formato da Anthropic, só para os testes de tela."""
+import json, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+def ev(t, **k): return f"event: {t}\ndata: {json.dumps({'type':t,**k})}\n\n"
+U=dict(input_tokens=900,cache_creation_input_tokens=2000,cache_read_input_tokens=1500,output_tokens=1)
+class H(BaseHTTPRequestHandler):
+    def log_message(self,*a): pass
+    def do_POST(self):
+        b=json.loads(self.rfile.read(int(self.headers['content-length'])))
+        last=json.dumps(b['messages'][-1],ensure_ascii=False)
+        self.send_response(200); self.send_header('content-type','text/event-stream'); self.end_headers()
+        w=lambda s:(self.wfile.write(s.encode()),self.wfile.flush())
+        w(ev('message_start',message=dict(id='m',type='message',role='assistant',model=b['model'],content=[],stop_reason=None,stop_sequence=None,stop_details=None,container=None,usage={**U,'cache_creation':None,'inference_geo':None,'output_tokens_details':None,'server_tool_use':None,'service_tier':'standard','speed':None})))
+        text,tools='',[]
+        if 'tool_result' in last: text='Capítulo 1 pronto em `capitulos/01.md`, com a Lívia já na ficha.\n\nO próximo é a chegada ao farol. Bora?'
+        elif 'onde paramos' in last.split('</contexto_do_app>')[-1]:
+            ok='Lívia vai ao farol' in last and 'capitulos/01.md' in last
+            text='Paramos no fim do **capítulo 1**, salvo em `capitulos/01.md`. Agora a Lívia vai ao farol.' if ok else 'Não achei registro.'
+        elif 'devagar' in last.split('</contexto_do_app>')[-1]: time.sleep(20)
+        else: tools=[('write_file',dict(path='capitulos/01.md',content='# Capítulo 1\n\n'+'A maré subiu antes do sol. '*40)),('save_records',dict(records=[dict(kind='personagem',name='Lívia',content='Faroleira, 31 anos, teimosa e boa de conversa.')])),('update_memory',dict(status='Capítulo 1 pronto',where_stopped='No capítulo 2, Lívia vai ao farol',done=['Capítulo 1'],pending=['Capítulo 2: a chegada ao farol']))]; text='Bora! Já estou escrevendo.'
+        i=0
+        w(ev('content_block_start',index=0,content_block=dict(type='text',text='',citations=None)))
+        for k in range(0,len(text),6): w(ev('content_block_delta',index=0,delta=dict(type='text_delta',text=text[k:k+6]))); time.sleep(.01)
+        w(ev('content_block_stop',index=0))
+        for n,inp in tools:
+            i+=1; w(ev('content_block_start',index=i,content_block=dict(type='tool_use',id=f't{i}',name=n,input={},caller={'type':'direct'})))
+            w(ev('content_block_delta',index=i,delta=dict(type='input_json_delta',partial_json=json.dumps(inp)))); w(ev('content_block_stop',index=i))
+        w(ev('message_delta',delta=dict(stop_reason='tool_use' if tools else 'end_turn',stop_sequence=None,stop_details=None,container=None),usage={**U,'output_tokens':700,'output_tokens_details':None,'server_tool_use':None})); w(ev('message_stop'))
+ThreadingHTTPServer(('0.0.0.0',8099),H).serve_forever()
