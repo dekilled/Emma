@@ -1,5 +1,5 @@
 // Mesmo roteiro do Linux para Windows (WebView2) e Android (WebView), pela porta de depuração.
-// Uso: node cdp.mjs criar|reabrir|reinstalado <http://127.0.0.1:9222 | android:pacote> http://endereco-do-modelo-simulado
+// Uso: node cdp.mjs criar|reabrir|reinstalado|aberto <http://127.0.0.1:9222 | android:pacote> http://endereco-do-modelo-simulado
 import { mkdirSync } from "node:fs";
 import { _android, chromium } from "playwright-core";
 
@@ -72,6 +72,13 @@ try {
     await page.getByRole("button", { name: /^01\.md/ }).click();
     await page.locator(".viewer h1", { hasText: "Capítulo 1" }).waitFor();
     await shot("leitura");
+  } else if (step === "aberto") {
+    // O app já estava aberto na memória do projeto: tem que continuar ali, desenhando e respondendo.
+    if (!(await page.locator(".panel textarea").first().inputValue()).includes("Lívia vai ao farol")) throw new Error("a tela perdeu o lugar");
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+    await page.getByRole("tab", { name: "Fichas" }).click();
+    await page.getByText("Lívia").first().waitFor();
+    await shot("aberto");
   } else if (step === "reinstalado") {
     // Banco novo: o projeto volta da pasta Documentos/Lumna, sem a chave.
     await page.locator(".title strong", { hasText: "O Farol" }).waitFor();

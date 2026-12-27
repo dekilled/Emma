@@ -76,6 +76,6 @@ adb shell settings put system font_scale 1.3
 sleep 3
 adb shell wm density 200
 sleep 3
-SHOTS=telas/fonte node "$here/cdp.mjs" reinstalado android:$pkg http://10.0.2.2:8099
+SHOTS=telas/fonte node "$here/cdp.mjs" aberto android:$pkg http://10.0.2.2:8099
 if adb logcat -d | grep "relaunch.*$pkg"; then echo "o Android recriou a tela"; exit 1; fi
 echo "Android: tudo certo"
