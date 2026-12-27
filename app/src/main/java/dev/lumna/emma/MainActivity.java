@@ -31,7 +31,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
     private Engine.Pending shownPending;
     private TextToSpeech tts;
     private boolean ttsReady;
-    private int tab=0;
+    private int tab=0,mode=1;
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         try { engine=Engine.get(this); }
@@ -43,16 +43,24 @@ public final class MainActivity extends Activity implements Engine.Listener {
         });
         setContentView(root); root.requestApplyInsets();
         LinearLayout title=row();
-        TextView brand=text("emma",30,INK); brand.setTypeface(null,Typeface.BOLD);
+        TextView brand=text("Harness",30,INK); brand.setTypeface(null,Typeface.BOLD);
         title.addView(brand,new LinearLayout.LayoutParams(0,-2,1));
         title.addView(button("Agentes",this::agents)); title.addView(button("Projetos",this::projects));root.addView(title);
         status=text("",12,MUTED);root.addView(status);
         toolbar=row();
         toolbar.addView(button("Conversa",()->{tab=0;render();}),new LinearLayout.LayoutParams(0,-2,1));
         toolbar.addView(button("Arquivos",()->{tab=1;render();}),new LinearLayout.LayoutParams(0,-2,1));
-        toolbar.addView(button("Execução",()->{tab=2;render();}),new LinearLayout.LayoutParams(0,-2,1));root.addView(toolbar);
+        toolbar.addView(button("Execução",()->{tab=2;render();}),new LinearLayout.LayoutParams(0,-2,1));
         scroll=new ScrollView(this);scroll.setFillViewport(true);
         feed=column();scroll.addView(feed);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        root.addView(toolbar);
+        LinearLayout modes=row();
+        String[] labels={"Projetos","Chat","Código"};
+        for(int i=0;i<labels.length;i++){
+            final int choice=i;
+            modes.addView(button(labels[i],()->{mode=choice;tab=0;render();}),new LinearLayout.LayoutParams(0,-2,1));
+        }
+        root.addView(modes);
         attachment=text("",12,ACCENT);attachment.setOnClickListener(v->{imageData=null;attachment.setText("");});root.addView(attachment);
         composer=edit("Converse, crie uma história ou construa um projeto…","");composer.setMinLines(2);composer.setMaxLines(6);root.addView(composer);
         if(state!=null) composer.setText(state.getString("draft",""));
@@ -64,8 +72,13 @@ public final class MainActivity extends Activity implements Engine.Listener {
         }));
         actions.addView(button("Ler",this::speak));
         send=button("Enviar",()->{
-            if(engine.busy) {engine.cancel();return;}
-            try {engine.send(composer.getText().toString(),imageData);composer.setText("");imageData=null;attachment.setText("");tab=0;render();}
+            
+            try {
+                String input=composer.getText().toString();
+                if((mode==2 || (mode==0 && engine.busy)) && imageData!=null) throw new IOException("Envie a imagem pelo Chat");
+                if(mode==2) engine.enqueue(input);
+                else if(mode==0 && engine.busy) engine.coordinate(input);
+                else engine.send(input,imageData);composer.setText("");imageData=null;attachment.setText("");tab=0;render();}
             catch(Exception e) {error(e);}
         });actions.addView(send,new LinearLayout.LayoutParams(0,-2,1));root.addView(actions);
         engine.listener=this;render();
@@ -80,11 +93,20 @@ public final class MainActivity extends Activity implements Engine.Listener {
     private void render() {
         JSONObject a=engine.agent(engine.activeAgent);
         status.setText(a.optString("name")+" · "+(a.optString("model").isEmpty()?"Configure um modelo":a.optString("model"))+" · "+(engine.busy?(engine.cancelled?"Cancelando…":"Em execução"):"Disponível"));
-        send.setText(engine.busy?"Parar":"Enviar");
-        composer.setEnabled(!engine.busy);
+        send.setText(mode==2?"Enfileirar":"Enviar");
+        composer.setHint(mode==2?"Adicionar pedido à fila…":mode==0 && engine.busy?"Converse com a coordenadora…":"Converse com a Emma…");
+        composer.setEnabled(mode==2 || !engine.busy || (mode==0 && !engine.coordinating));
+        send.setEnabled(composer.isEnabled());
+        status.setText((mode==0?"Projetos":mode==1?"Chat":"Código")+" · "+status.getText());
         feed.removeAllViews();
         try {
             if(tab==0) {
+                if(engine.busy) feed.addView(button("Parar tarefa",engine::cancel));
+                if(mode==2){
+                    JSONArray waiting=engine.queued();
+                    for(int i=0;i<waiting.length();i++) feed.addView(text("Na fila · "+waiting.getJSONObject(i).getString("text"),14,MUTED));
+                    if(!engine.busy && waiting.length()>0) feed.addView(button("Retomar fila",()->{try{engine.advance();}catch(Exception ex){error(ex);}}));
+                }
                 JSONArray transcript=engine.messages();
                 if(transcript.length()==0) {
                     card("Um espaço para criar", "Conversa, código, histórias e ações no mesmo chat.\n\n1. Configure endereço e modelo em Agentes.\n2. Escolha o nível de permissão.\n3. Diga o que quer construir.\n\nOllama/servidores compatíveis usam a URL terminada em /v1. Modelo local nesta versão significa servidor na rede, não inferência dentro do celular.",false);
@@ -96,6 +118,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
                     if(content.trim().isEmpty()) continue;
                     card(role.equals("user")?"Você":"Emma",content,role.equals("user"));
                 }
+                if(mode==0){JSONArray discussion=engine.discussion(); for(int i=0;i<discussion.length();i++){JSONObject entry=discussion.getJSONObject(i);boolean user="user".equals(entry.optString("role"));card(user?"Você · coordenação":"Emma · coordenadora",entry.optString("content"),user);} }
                 if(!engine.busy) {
                     JSONArray log=engine.events();
                     for(int i=log.length()-1;i>=0;i--) {

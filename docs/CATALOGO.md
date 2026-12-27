@@ -39,3 +39,7 @@ Este documento é o ponto de entrada do projeto. Atualize-o em cada alteração 
 ## Validação
 
 Validação local da base 0.1.0: 18 testes passaram, lint sem erros e APK de depuração gerado. Resultados e limites desta entrega são registrados em `docs/TESTE_ANDROID.md`. CI é a evidência para o APK do commit correspondente. Chamadas reais de provedores, qualidade narrativa, desempenho em celular e integrações MCP externas exigem testes adicionais.
+
+## Conversa durante a execução
+
+O seletor acima do compositor abre Projetos, Chat e Código. Durante uma tarefa, Projetos envia mensagens à coordenadora em uma segunda conexão ao modelo. O executor consulta as orientações recentes na próxima chamada. Código mantém pedidos em ordem por projeto e pausa após interrupções. O histórico e os pedidos pendentes sobrevivem à reabertura do app. A execução depende do processo Android ativo.
