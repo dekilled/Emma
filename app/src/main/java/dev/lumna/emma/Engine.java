@@ -27,6 +27,7 @@ final class Engine {
     int callsLeft,toolsLeft;
     private JSONArray queue=new JSONArray(), coordination=new JSONArray();
     volatile boolean coordinating;
+    volatile boolean projectRun;
     final ExecutorService coordinator=Executors.newSingleThreadExecutor();
     synchronized JSONArray queued() { return new JSONArrayCopy(queue).value; }
     synchronized JSONArray discussion() { return new JSONArrayCopy(coordination).value; }
@@ -170,12 +171,14 @@ final class Engine {
         catch(TimeoutException e) { return null; }
         finally { pending=null; changed(); }
     }
-    synchronized void send(String text,String image) throws Exception {
+    synchronized void send(String text,String image) throws Exception { send(text,image,false); }
+    synchronized void send(String text,String image,boolean projectMode) throws Exception {
         if(busy) throw new IOException("Já existe uma execução em andamento");
         if(text.trim().isEmpty() && image==null) return;
         Object content=text;
         if(image!=null) content=new JSONArray().put(Store.j("type","text","text",text)).put(Store.j("type","image_url","image_url",Store.j("url",image)));
         append(messages,Store.j("role","user","content",content));
+        projectRun=projectMode;
         busy=true; cancelled=false; callsLeft=18; toolsLeft=36; saveHistory(); changed();
         JSONObject selected=Store.obj(agent(activeAgent).toString());
         worker.execute(() -> {
@@ -202,6 +205,7 @@ final class Engine {
             "Um pedido do usuário já autoriza produzir a resposta solicitada: se ele pedir uma história, escreva a história no chat. " +
             "Não pergunte se pode escrever, começar ou continuar aquilo que o usuário acabou de pedir. " +
             "Responda conversas e histórias diretamente no chat; não crie ou atualize arquivos por obrigação em cada mensagem. " +
+            "Ao prototipar uma interface no chat, entregue HTML completo em um bloco de código html com CSS e JavaScript locais. " +
             "Use ferramentas somente quando necessário. Nunca declare um comando executado ou arquivo criado sem resultado da ferramenta. " +
             "Uma execução encerrada não prova correção. Verifique código com testes disponíveis; declare limites e falhas. " +
             "Quando a tarefa envolver arquivos do projeto, atualize CATALOGO.md e PLANO.md conforme necessário. " +
@@ -231,7 +235,7 @@ final class Engine {
         while(!cancelled && callsLeft>0) {
             callsLeft--;
             JSONArray context=new JSONArray().put(Store.j("role","system","content",policy(a)));
-            JSONArray guidance=discussion();
+            JSONArray guidance=projectRun?discussion():new JSONArray();
             for(int i=Math.max(0,guidance.length()-8);i<guidance.length();i++) {
                 JSONObject entry=guidance.getJSONObject(i);
                 if("user".equals(entry.optString("role"))) context.put(Store.j("role","user","content","Mensagem à coordenadora do projeto: "+limit(entry.optString("content"),2000)));

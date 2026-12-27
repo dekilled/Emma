@@ -50,7 +50,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
         toolbar=row();
         toolbar.addView(button("Conversa",()->{tab=0;render();}),new LinearLayout.LayoutParams(0,-2,1));
         toolbar.addView(button("Arquivos",()->{tab=1;render();}),new LinearLayout.LayoutParams(0,-2,1));
-        toolbar.addView(button("Execução",()->{tab=2;render();}),new LinearLayout.LayoutParams(0,-2,1));
+        toolbar.addView(button("Status",this::showStatus),new LinearLayout.LayoutParams(0,-2,1));
         scroll=new ScrollView(this);scroll.setFillViewport(true);
         feed=column();scroll.addView(feed);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         root.addView(toolbar);
@@ -63,7 +63,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
         root.addView(modes);
         attachment=text("",12,ACCENT);attachment.setOnClickListener(v->{imageData=null;attachment.setText("");});root.addView(attachment);
         composer=edit("Converse, crie uma história ou construa um projeto…","");composer.setMinLines(2);composer.setMaxLines(6);root.addView(composer);
-        if(state!=null) composer.setText(state.getString("draft",""));
+        if(state!=null) {composer.setText(state.getString("draft",""));mode=state.getInt("mode",1);}
         LinearLayout actions=row();
         actions.addView(button("Anexar",this::attach));
         actions.addView(button("Voz",()->{
@@ -75,15 +75,15 @@ public final class MainActivity extends Activity implements Engine.Listener {
             
             try {
                 String input=composer.getText().toString();
-                if((mode==2 || (mode==0 && engine.busy)) && imageData!=null) throw new IOException("Envie a imagem pelo Chat");
+                if((mode==2 || (mode==0 && engine.busy && engine.projectRun)) && imageData!=null) throw new IOException("Envie a imagem pelo Chat");
                 if(mode==2) engine.enqueue(input);
-                else if(mode==0 && engine.busy) engine.coordinate(input);
-                else engine.send(input,imageData);composer.setText("");imageData=null;attachment.setText("");tab=0;render();}
+                else if(mode==0 && engine.busy && engine.projectRun) engine.coordinate(input);
+                else engine.send(input,imageData,mode==0);composer.setText("");imageData=null;attachment.setText("");tab=0;render();}
             catch(Exception e) {error(e);}
         });actions.addView(send,new LinearLayout.LayoutParams(0,-2,1));root.addView(actions);
         engine.listener=this;render();
     }
-    @Override protected void onSaveInstanceState(Bundle state) { if(composer!=null) state.putString("draft",composer.getText().toString());super.onSaveInstanceState(state); }
+    @Override protected void onSaveInstanceState(Bundle state) { state.putInt("mode",mode); if(composer!=null) state.putString("draft",composer.getText().toString());super.onSaveInstanceState(state); }
     @Override protected void onDestroy() {
         if(engine!=null && engine.listener==this) engine.listener=null;
         if(pendingDialog!=null) pendingDialog.dismiss();
@@ -94,8 +94,8 @@ public final class MainActivity extends Activity implements Engine.Listener {
         JSONObject a=engine.agent(engine.activeAgent);
         status.setText(a.optString("name")+" · "+(a.optString("model").isEmpty()?"Configure um modelo":a.optString("model"))+" · "+(engine.busy?(engine.cancelled?"Cancelando…":"Em execução"):"Disponível"));
         send.setText(mode==2?"Enfileirar":"Enviar");
-        composer.setHint(mode==2?"Adicionar pedido à fila…":mode==0 && engine.busy?"Converse com a coordenadora…":"Converse com a Emma…");
-        composer.setEnabled(mode==2 || !engine.busy || (mode==0 && !engine.coordinating));
+        composer.setHint(mode==2?"Adicionar pedido à fila…":mode==0 && engine.busy && engine.projectRun?"Converse com a coordenadora…":"Converse com a Emma…");
+        composer.setEnabled(mode==2 || !engine.busy || (mode==0 && engine.projectRun && !engine.coordinating));
         send.setEnabled(composer.isEnabled());
         status.setText((mode==0?"Projetos":mode==1?"Chat":"Código")+" · "+status.getText());
         feed.removeAllViews();
@@ -117,6 +117,13 @@ public final class MainActivity extends Activity implements Engine.Listener {
                     String content=visible(m.opt("content"));
                     if(content.trim().isEmpty()) continue;
                     card(role.equals("user")?"Você":"Emma",content,role.equals("user"));
+                    if("assistant".equals(role)){
+                        java.util.regex.Matcher block=java.util.regex.Pattern.compile("(?is)```html\\s*\\n(.*?)```").matcher(content);
+                        if(block.find()){
+                            String html=block.group(1);
+                            feed.addView(button("Testar protótipo",()->preview(html)));
+                        }
+                    }
                 }
                 if(mode==0){JSONArray discussion=engine.discussion(); for(int i=0;i<discussion.length();i++){JSONObject entry=discussion.getJSONObject(i);boolean user="user".equals(entry.optString("role"));card(user?"Você · coordenação":"Emma · coordenadora",entry.optString("content"),user);} }
                 if(!engine.busy) {
@@ -166,6 +173,30 @@ public final class MainActivity extends Activity implements Engine.Listener {
             if(p.question && answer.getText().toString().trim().isEmpty()) {answer.setError("Escreva uma resposta");return;}
             p.result.complete(p.question?answer.getText().toString():"allow");pendingDialog.dismiss();
         });
+    }
+    private void showStatus() {
+        LinearLayout body=column();
+        JSONArray log=engine.events();
+        body.addView(text(engine.busy?"Tarefa em andamento":"Nenhuma tarefa em andamento",18,INK));
+        for(int i=log.length()-1;i>=Math.max(0,log.length()-30);i--)
+            body.addView(text(log.optJSONObject(i).optString("text"),14,MUTED));
+        new AlertDialog.Builder(this).setTitle("Status do projeto").setView(scrolled(body))
+            .setPositiveButton("Voltar à conversa",null).show();
+    }
+    private void preview(String html) {
+        android.webkit.WebView browser=new android.webkit.WebView(this);
+        browser.getSettings().setAllowFileAccess(false);
+        browser.getSettings().setAllowContentAccess(false);
+        browser.getSettings().setBlockNetworkLoads(true);
+        browser.getSettings().setJavaScriptEnabled(true);
+        browser.setWebViewClient(new android.webkit.WebViewClient(){
+            @Override public boolean shouldOverrideUrlLoading(android.webkit.WebView view,android.webkit.WebResourceRequest request){return true;}
+        });
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Protótipo").setView(browser)
+            .setPositiveButton("Fechar",null).create();
+        dialog.setOnDismissListener(ignored->{browser.stopLoading();browser.destroy();});
+        dialog.show();
+        browser.loadData(android.util.Base64.encodeToString(html.getBytes(StandardCharsets.UTF_8),android.util.Base64.NO_WRAP),"text/html","base64");
     }
     private void agents() {
         if(engine.busy) {toast("Aguarde a execução para alterar agentes");return;}
