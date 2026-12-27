@@ -113,6 +113,11 @@ try {
   }
   console.log(step, "ok");
 } catch (e) {
+  const frames = await Promise.race([
+    page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r("desenhando")))),
+    new Promise((r) => setTimeout(() => r("sem quadros novos"), 3000)),
+  ]).catch(String);
+  console.log("tela:", await page.evaluate(() => document.visibilityState).catch(String), frames);
   await shot("falha-" + step);
   console.log(await page.locator("body").innerText().catch(() => ""));
   throw e;

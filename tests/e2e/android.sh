@@ -21,7 +21,10 @@ finish() {
     echo "processo do app: $(adb shell pidof $pkg)"
     adb shell cat /proc/net/unix | grep devtools
     adb shell dumpsys activity activities | grep -E "ResumedActivity|mFocusedApp"
-    grep -iE "lumna|RustStd|panicked|AndroidRuntime|DEBUG  *:|chromium|tombstone" logcat.txt | grep -v AppsFilter | cut -c1-400 | tail -150
+    # Uma janela do sistema por cima (como "não está respondendo") para os quadros da tela do app.
+    adb shell dumpsys window | grep -E "mCurrentFocus|mObscuringWindow|Application Not Responding"
+    grep -E "ANR in|Not responding|Displayed app.lumna" logcat.txt | tail -20
+    grep -iE "lumna|RustStd|panicked|AndroidRuntime|DEBUG  *:|chromium|tombstone" logcat.txt | grep -vE "AppsFilter|SystemServerTiming|ActivityManagerTiming|AppWidgetServiceImpl" | cut -c1-400 | tail -150
   fi
   kill $mock
 }
