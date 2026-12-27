@@ -32,7 +32,7 @@ public class EngineTest {
         JSONObject agent=Store.j("id","emma","name","Emma","url","http://127.0.0.1:"+server.getAddress().getPort()+"/v1","model","test-model","prompt","Teste","level",1);
         engine=new Engine(new Store(temporary.newFolder("app")),new JSONArray().put(agent));
     }
-    @After public void cleanup() {engine.cancel();engine.worker.shutdownNow();server.stop(0);}
+    @After public void cleanup() {engine.cancel();engine.worker.shutdownNow();engine.coordinator.shutdownNow();server.stop(0);}
     private Engine.Pending pending() throws Exception {
         long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
         while(engine.pending==null && System.nanoTime()<end) Thread.sleep(10);
@@ -144,6 +144,32 @@ public class EngineTest {
         for(String url:new String[]{"http://example.com/v1","http://192.168.attacker.com/v1","http://192.168.999.1/v1","https://user:pass@example.com/v1","ftp://localhost/test"}) {
             try{Network.endpoint(url,"");fail(url);}catch(IOException expected){ }
         }
+    }
+    @Test public void queuedCodeWaitsForCurrentPermissionAndRunsNext() throws Exception {
+        Store.put(engine.agent("emma"),"confirmWrites",true);
+        engine.send("Primeira tarefa",null);
+        Engine.Pending approval=pending();
+        engine.enqueue("Segunda tarefa");
+        assertEquals(1,engine.queued().length());
+        assertEquals(1,requests.get());
+        approval.result.complete("allow");
+        finished();
+        assertEquals(3,requests.get());
+        assertEquals(0,engine.queued().length());
+        assertTrue(secondRequest.get().contains("Segunda tarefa"));
+    }
+    @Test public void projectCoordinatorCanReplyWhileToolAwaitsApproval() throws Exception {
+        Store.put(engine.agent("emma"),"confirmWrites",true);
+        engine.send("Construa o projeto",null,true);
+        Engine.Pending approval=pending();
+        engine.coordinate("Use tema escuro");
+        engine.coordinator.submit(()->{}).get(5,TimeUnit.SECONDS);
+        assertTrue(engine.busy);
+        assertEquals(2,engine.discussion().length());
+        assertSame(approval,engine.pending);
+        approval.result.complete("allow");
+        finished();
+        assertTrue(secondRequest.get().contains("Use tema escuro"));
     }
     @Test public void schemaHidesRestrictedTools() throws Exception {
         String low=engine.schemas(0,0,new JSONArray()).toString();assertFalse(low.contains("write_file"));assertFalse(low.contains("terminal"));
