@@ -17,6 +17,8 @@ public class EngineTest {
     private final AtomicInteger requests=new AtomicInteger();
     private final AtomicReference<String> secondRequest=new AtomicReference<>();
     private final AtomicReference<JSONObject> firstReply=new AtomicReference<>();
+    private final AtomicBoolean holdChatWork=new AtomicBoolean();
+    private final AtomicReference<String> followupContext=new AtomicReference<>();
     @Before public void setup() throws Exception {
         server=TestServer.create(new InetSocketAddress("127.0.0.1",0),0);
         server.createContext("/v1/chat/completions",exchange->{
@@ -24,6 +26,8 @@ public class EngineTest {
             int number=requests.incrementAndGet();
             JSONObject message;
             if(number==1 && firstReply.get()!=null) message=firstReply.get();
+            else if(holdChatWork.get() && body.contains("\"name\":\"write_file\"")) message=Store.j("role","assistant","content",JSONObject.NULL,"tool_calls",new JSONArray().put(Store.j("id","pending_write","type","function","function",Store.j("name","write_file","arguments",Store.j("path","src/result.txt","content","resultado").toString()))));
+            else if(holdChatWork.get()) {followupContext.set(body);message=Store.j("role","assistant","content",body.contains("Qual arquivo")?"A escrita de result.txt aguarda sua decisão.":"Para a calculadora, vou separar a entrada da avaliação das operações.");}
             else if(number==1) message=Store.j("role","assistant","content",JSONObject.NULL,"tool_calls",new JSONArray().put(Store.j("id","call_1","type","function","function",Store.j("name","write_file","arguments",Store.j("path","src/result.txt","content","resultado").toString()))));
             else {secondRequest.set(body);message=Store.j("role","assistant","content","Arquivo criado; validação adicional pendente.");}
             byte[] response=Store.j("choices",new JSONArray().put(Store.j("message",message))).toString().getBytes(StandardCharsets.UTF_8);
@@ -172,16 +176,25 @@ public class EngineTest {
         assertTrue(secondRequest.get().contains("Use tema escuro"));
     }
     @Test public void chatAssignmentsReturnWorkerResultToChat() throws Exception {
-        firstReply.set(Store.j("role","assistant","content","Vou encaminhar.","tool_calls",new JSONArray().put(
-            Store.j("id","task1","type","function","function",Store.j("name","assign_task","arguments",Store.j("task","Construa o protótipo").toString())))));
+        holdChatWork.set(true);
+        Store.put(engine.agent("emma"),"confirmWrites",true);
+        firstReply.set(Store.j("role","assistant","content",JSONObject.NULL,"tool_calls",new JSONArray().put(
+            Store.j("id","task1","type","function","function",Store.j("name","assign_task","arguments",Store.j("task","Construa a calculadora em result.txt").toString())))));
         engine.chat("Faça uma calculadora",null);
         engine.coordinator.submit(()->{}).get(5,TimeUnit.SECONDS);
+        Engine.Pending wait=pending();
+        assertTrue(engine.chatHistory().getJSONObject(1).getString("content").contains("avaliação"));
+        assertTrue(followupContext.get().contains("task1"));
+        engine.chat("Qual arquivo você está alterando?",null);
+        engine.coordinator.submit(()->{}).get(5,TimeUnit.SECONDS);
+        assertTrue(followupContext.get().contains("Permitir escrita?"));
+        assertTrue(followupContext.get().contains("result.txt"));
+        assertTrue(engine.chatHistory().getJSONObject(3).getString("content").contains("aguarda"));
+        assertSame(wait,engine.pending);
+        holdChatWork.set(false);
+        wait.result.complete("allow");
         engine.worker.submit(()->{}).get(5,TimeUnit.SECONDS);
-        JSONArray history=engine.chatHistory();
-        assertEquals(3,history.length());
-        assertEquals("Vou encaminhar.",history.getJSONObject(1).getString("content"));
-        assertTrue(history.getJSONObject(2).getString("content").contains("validação"));
-        assertFalse(engine.replying);
+        assertTrue(engine.chatHistory().getJSONObject(4).getString("content").contains("validação"));
     }
     @Test public void schemaHidesRestrictedTools() throws Exception {
         String low=engine.schemas(0,0,new JSONArray()).toString();assertFalse(low.contains("write_file"));assertFalse(low.contains("terminal"));

@@ -53,3 +53,7 @@ As mensagens usam CommonMark e tabelas com Markwon. Blocos de código no corpo p
 ## Chat 0.2.2
 
 Protótipos HTML interativos dentro da mensagem. Um indicador diferencia resposta da coordenadora, trabalho da executora e espera por aprovação. O Chat usa uma conversa persistida e uma chamada de delegação que envia tarefas ao executor serial com o mesmo perfil e permissões. Respostas finais chegam ao histórico da conversa. Pedidos novos ao modelo da coordenadora podem ocorrer durante a execução.
+
+## Chat 0.2.3
+
+Depois de delegar, a coordenadora recebe o resultado da chamada de ferramenta e gera uma resposta enquanto a executora trabalha. Cada turno inclui o pedido em andamento, eventos recentes, fila e decisão pendente. Orientações acompanham a execução identificada até sua próxima chamada. No Chat, decisões pendentes ficam acessíveis por botão, deixando a conversa disponível.

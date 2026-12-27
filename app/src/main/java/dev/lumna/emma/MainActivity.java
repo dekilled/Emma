@@ -159,7 +159,10 @@ public final class MainActivity extends Activity implements Engine.Listener {
                     old.destroy();iterator.remove();
                 }
             }
-            showPending();
+            if(mode==1 && engine.pending!=null && tab==0){
+                Engine.Pending waiting=engine.pending;
+                feed.addView(button(waiting.title,()->{if(engine.pending==waiting){shownPending=null;showPending();}}));
+            } else showPending();
         } catch(Exception e) {feed.addView(text("Falha ao mostrar os dados: "+Engine.safeError(e),14,INK));}
     }
     static String visible(Object content) {
