@@ -10,7 +10,6 @@ open_app() {
     if [ -n "$pid" ] && adb shell cat /proc/net/unix | grep -q "webview_devtools_remote_$pid"; then break; fi
     sleep 1
   done
-  adb forward tcp:9222 "localabstract:webview_devtools_remote_$pid"
 }
 python3 "$here/mock.py" & mock=$!
 finish() {
@@ -22,7 +21,7 @@ finish() {
     echo "processo do app: $(adb shell pidof $pkg)"
     adb shell cat /proc/net/unix | grep devtools
     adb shell dumpsys activity activities | grep -E "ResumedActivity|mFocusedApp"
-    grep -iE "lumna|RustStd|panicked|AndroidRuntime|DEBUG  *:|chromium|tombstone" logcat.txt | cut -c1-400 | tail -150
+    grep -iE "lumna|RustStd|panicked|AndroidRuntime|DEBUG  *:|chromium|tombstone" logcat.txt | grep -v AppsFilter | cut -c1-400 | tail -150
   fi
   kill $mock
 }
@@ -31,8 +30,8 @@ mkdir -p telas
 adb install -r "$1"
 adb shell pm grant $pkg android.permission.POST_NOTIFICATIONS || true
 open_app
-SHOTS=telas/criar node "$here/cdp.mjs" criar http://127.0.0.1:9222 http://10.0.2.2:8099
+SHOTS=telas/criar node "$here/cdp.mjs" criar android:$pkg http://10.0.2.2:8099
 adb shell am force-stop $pkg
 open_app
-SHOTS=telas/reabrir node "$here/cdp.mjs" reabrir http://127.0.0.1:9222 http://10.0.2.2:8099
+SHOTS=telas/reabrir node "$here/cdp.mjs" reabrir android:$pkg http://10.0.2.2:8099
 echo "Android: tudo certo"

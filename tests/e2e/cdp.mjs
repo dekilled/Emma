@@ -1,25 +1,34 @@
 // Mesmo roteiro do Linux para Windows (WebView2) e Android (WebView), pela porta de depuração.
-// Uso: node cdp.mjs criar|reabrir http://127.0.0.1:9222 http://endereco-do-modelo-simulado
+// Uso: node cdp.mjs criar|reabrir <http://127.0.0.1:9222 | android:pacote> http://endereco-do-modelo-simulado
 import { mkdirSync } from "node:fs";
-import { chromium } from "playwright-core";
+import { _android, chromium } from "playwright-core";
 
 const [step, endpoint, model] = process.argv.slice(2);
 const shots = process.env.SHOTS ?? "telas";
 mkdirSync(shots, { recursive: true });
 
-let browser;
-for (let i = 0; !browser; i++) {
-  browser = await chromium.connectOverCDP(endpoint).catch((e) => {
-    if (i > 60) throw e;
-    return new Promise((r) => setTimeout(r, 1000));
-  });
+async function connect() {
+  // O WebView do Android derruba a conexão de connectOverCDP: não aceita os comandos de navegador inteiro.
+  if (endpoint.startsWith("android:")) {
+    const [device] = await _android.devices();
+    if (!device) throw new Error("nenhum aparelho no adb");
+    return (await device.webView({ pkg: endpoint.slice(8) }, { timeout: 60000 })).page();
+  }
+  let browser;
+  for (let i = 0; !browser; i++) {
+    browser = await chromium.connectOverCDP(endpoint).catch((e) => {
+      if (i > 60) throw e;
+      return new Promise((r) => setTimeout(r, 1000));
+    });
+  }
+  for (let i = 0; i < 60; i++) {
+    const page = browser.contexts().flatMap((c) => c.pages()).find((p) => /tauri\.localhost/.test(p.url()));
+    if (page) return page;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  throw new Error("tela do Lumna não encontrada");
 }
-let page;
-for (let i = 0; !page && i < 60; i++) {
-  page = browser.contexts().flatMap((c) => c.pages()).find((p) => /tauri\.localhost/.test(p.url()));
-  if (!page) await new Promise((r) => setTimeout(r, 1000));
-}
-if (!page) throw new Error("tela do Lumna não encontrada");
+const page = await connect();
 page.setDefaultTimeout(60000);
 const shot = (n) => page.screenshot({ path: `${shots}/${n}.png` }).catch(() => {});
 const send = async (t) => {

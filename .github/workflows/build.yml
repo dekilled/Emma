@@ -70,11 +70,14 @@ jobs:
       - name: Teste de tela
         shell: pwsh
         env:
-          WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: --remote-debugging-port=9222
           SHOTS: telas
           PYTHONUTF8: 1
         run: |
           npm i --no-save playwright-core
+          # O runner roda como administrador, e aí o WebView2 ignora WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS. Só vale o HKLM.
+          $key = "HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+          New-Item -Force $key | Out-Null
+          Set-ItemProperty $key lumna.exe "--remote-debugging-port=9222"
           $mock = Start-Process python tests/e2e/mock.py -PassThru
           foreach ($step in "criar", "reabrir") {
             $app = Start-Process target/release/lumna.exe -PassThru
