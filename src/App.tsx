@@ -1,6 +1,6 @@
 import { FolderPlus, Menu, MessageSquarePlus, PanelRight, Settings as Gear, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Action, Boot, call, Conversation, ConversationData, keepAlive, onEvent, Project, ProjectData, Task, usd } from "./api";
+import { Action, Boot, call, Conversation, filesHidden, ConversationData, keepAlive, onEvent, useDocuments, Project, ProjectData, Task, usd } from "./api";
 import Chat from "./Chat";
 import Panel from "./Panel";
 import { ProjectForm, Settings } from "./Settings";
@@ -42,11 +42,11 @@ export default function App() {
   }, []);
 
   const openConv = useCallback(
-    async (c?: Conversation) => {
+    async (c?: Conversation, keepView = false) => {
       ids.current.conv = c?.id;
       setConv(c);
       setChat(undefined);
-      setView(null);
+      if (!keepView) setView(null);
       if (c) {
         localStorage.setItem("conv", c.id);
         await loadChat(c.id).catch(fail);
@@ -55,25 +55,43 @@ export default function App() {
     [loadChat, fail],
   );
   const openProject = useCallback(
-    async (p: Project, convId?: string | null) => {
+    async (p: Project, convId?: string | null, keepView = false) => {
       ids.current.project = p.id;
       setProject(p);
       setData(undefined);
       localStorage.setItem("project", p.id);
       const d = await loadProject(p.id);
-      await openConv(d.conversations.find((c) => c.id === convId) ?? d.conversations[0]);
+      await openConv(d.conversations.find((c) => c.id === convId) ?? d.conversations[0], keepView);
     },
     [loadProject, openConv],
   );
 
-  useEffect(() => {
-    loadBoot()
-      .then((b) => {
+  const start = useCallback(
+    () =>
+      useDocuments()
+        .catch(fail)
+        .then(loadBoot)
+        .then((b) => {
         const last = b.projects.find((p) => p.id === localStorage.getItem("project")) ?? b.projects[0];
         if (last) return openProject(last, localStorage.getItem("conv"));
       })
-      .catch(fail);
-  }, [loadBoot, openProject, fail]);
+      .catch(fail),
+    [loadBoot, openProject, fail],
+  );
+  useEffect(() => {
+    start();
+    let hidden = filesHidden();
+    const back = () => {
+      if (document.visibilityState !== "visible") return;
+      // Voltou das configurações do Android com o acesso liberado.
+      if (hidden && !filesHidden()) start();
+      hidden = filesHidden();
+      // Arquivos podem ter sido mexidos no explorador enquanto o app estava atrás.
+      if (ids.current.project) loadProject(ids.current.project).catch(fail);
+    };
+    document.addEventListener("visibilitychange", back);
+    return () => document.removeEventListener("visibilitychange", back);
+  }, [start, loadProject, fail]);
 
   useEffect(() => {
     const off = onEvent((e) => {
@@ -98,6 +116,7 @@ export default function App() {
           else delete n[t.id];
           return n;
         });
+        if (t.status === "running" && t.parent_id && t.conversation_id === conv) loadChat(conv).catch(fail);
         if (t.status !== "running") {
           const done = () => setLive(({ [t.id]: _, ...rest }) => rest);
           if (t.conversation_id === conv) loadChat(conv).then(done, fail);
@@ -240,7 +259,7 @@ export default function App() {
       </main>
 
       {view === "panel" && project && data && (
-        <Panel project={project} data={data} reload={() => loadProject(project.id).then(() => {})} onError={fail} onClose={() => setView(null)} onAsk={setAsk} />
+        <Panel key={project.id} projects={boot.projects} onProject={(p) => openProject(p, null, true).catch(fail)} project={project} data={data} reload={() => loadProject(project.id).then(() => {})} onError={fail} onClose={() => setView(null)} onAsk={setAsk} />
       )}
       {view && <div className="scrim" onClick={() => setView(null)} />}
       {view === "settings" && <Settings boot={boot} reload={() => loadBoot().then(() => {})} onClose={() => setView(null)} onAsk={setAsk} />}

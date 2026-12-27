@@ -1,7 +1,9 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { Plus } from "lucide-react";
+import { readFile } from "@tauri-apps/plugin-fs";
+import { FileUp, Plus } from "lucide-react";
 import { FormEvent, useState } from "react";
 import { Boot, call, isAndroid, Model, Profile, Project, Provider } from "./api";
+import { pickedName, toB64 } from "./Files";
 import { Field, Sheet } from "./ui";
 
 type Ask = (a: { text: string; yes: string; run: () => void }) => void;
@@ -205,13 +207,23 @@ export function ProjectForm({ project, onSaved, onClose, onDelete }: { project?:
       setError(String(x));
     }
   }
+  async function importar() {
+    try {
+      const f = await open({ filters: [{ name: "Zip", extensions: ["zip"] }] });
+      if (!f) return;
+      const base64 = toB64(await readFile(f));
+      await onSaved(await call<Project>("project_import", { name: name.trim() || pickedName(f).replace(/\.zip$/i, ""), base64 }));
+    } catch (x) {
+      setError(String(x));
+    }
+  }
   return (
     <Sheet title={project ? "Projeto" : "Novo projeto"} onClose={onClose}>
       <form className="stack" onSubmit={submit}>
         <Field label="Nome"><input autoFocus value={name} onChange={(e) => setName(e.target.value)} /></Field>
         <Field label="Instruções" hint="Entram em todas as conversas deste projeto."><textarea rows={7} value={instructions} onChange={(e) => setInstructions(e.target.value)} /></Field>
         {project ? <p className="dim path">{project.folder}</p> : !isAndroid && (
-          <Field label="Pasta" hint="Vazio cria uma pasta em Documentos/Lumna.">
+          <Field label="Pasta" hint="Vazio cria uma pasta em Documentos/Lumna. Uma pasta que já foi projeto do Lumna volta com memória e conversas.">
             <div className="inline">
               <input value={folder} onChange={(e) => setFolder(e.target.value)} />
               <button type="button" onClick={async () => { const d = await open({ directory: true }); if (d) setFolder(d); }}>Escolher</button>
@@ -220,6 +232,7 @@ export function ProjectForm({ project, onSaved, onClose, onDelete }: { project?:
         )}
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="buttons">
+          {!project && <button type="button" onClick={importar}><FileUp /> Importar zip</button>}
           {onDelete && <button type="button" className="danger" onClick={onDelete}>Tirar da lista</button>}
           <button className="primary" disabled={!name.trim()}>{project ? "Salvar projeto" : "Criar projeto"}</button>
         </div>

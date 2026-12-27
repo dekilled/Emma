@@ -2,7 +2,7 @@
 
 use crate::db::{new_id, Db};
 use crate::model::*;
-use crate::{err, files, Result};
+use crate::{err, files, mirror, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -16,7 +16,37 @@ pub struct ToolDef {
     pub schema: Value,
 }
 
-pub fn defs() -> Vec<ToolDef> {
+/// Na conversa ela lê, anota e dispara trabalhos; quem grava arquivos é o trabalho em segundo plano.
+pub fn defs(front: bool) -> Vec<ToolDef> {
+    let mut all = base_defs();
+    if !front {
+        return all;
+    }
+    all.retain(|t| !is_write(t.name));
+    let s = |d: &str| json!({"type": "string", "description": d});
+    let say = s("O que ele lê agora no chat, no seu jeito de falar, em uma a três frases: reaja ao que ele disse, conte como entendeu e o que começou. Não diga que já está pronto");
+    all.push(ToolDef {
+        name: "start_work",
+        description: "Começa um trabalho em segundo plano e libera a conversa na hora. É a única forma de criar ou mudar arquivos. O trabalho enxerga esta conversa, a memória, as fichas e os arquivos, e avisa no chat quando terminar.",
+        schema: json!({"type": "object", "properties": {
+            "say": say,
+            "title": s("Nome curto do trabalho, por exemplo: Escrever o capítulo 2"),
+            "brief": s("O pedido completo, com tudo que ele quer, o que foi combinado e o resultado esperado")
+        }, "required": ["say", "title", "brief"], "additionalProperties": false}),
+    });
+    all.push(ToolDef {
+        name: "adjust_work",
+        description: "Manda um recado para um trabalho em segundo plano que ainda está rodando, quando ele muda ou completa o pedido.",
+        schema: json!({"type": "object", "properties": {
+            "say": s("O que ele lê agora no chat, em uma ou duas frases"),
+            "work": s("Código do trabalho, como aparece no contexto"),
+            "note": s("O que muda")
+        }, "required": ["say", "work", "note"], "additionalProperties": false}),
+    });
+    all
+}
+
+fn base_defs() -> Vec<ToolDef> {
     let s = |d: &str| json!({"type": "string", "description": d});
     let list = |d: &str| json!({"type": "array", "items": {"type": "string"}, "description": d});
     let obj = |props: Value, req: Value| json!({"type": "object", "properties": props, "required": req, "additionalProperties": false});
@@ -59,17 +89,18 @@ pub fn defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "save_records",
-            description: "Cria ou atualiza fichas na base de dados do projeto: personagens, lugares, objetos, regras do mundo, linha do tempo, decisões técnicas. Uma ficha com o mesmo tipo e nome é substituída, então mande o conteúdo inteiro.",
+            description: "Cria ou atualiza fichas na base de dados do projeto: personagens, lugares, objetos, regras do mundo, linha do tempo, decisões técnicas. Uma ficha com a mesma história, tipo e nome é substituída, então mande o conteúdo inteiro.",
             schema: obj(json!({"records": {"type": "array", "items": obj(json!({
+                "story": s("Nome da história a que a ficha pertence, escrito igual nas outras fichas dela. Texto vazio só quando vale para o projeto inteiro"),
                 "kind": s("Tipo, por exemplo personagem, lugar, regra, evento, decisao"),
                 "name": s("Nome"),
                 "content": s("Conteúdo completo da ficha")
-            }), json!(["kind", "name", "content"]))}}), json!(["records"])),
+            }), json!(["story", "kind", "name", "content"]))}}), json!(["records"])),
         },
         ToolDef {
             name: "read_records",
-            description: "Lê fichas inteiras da base de dados pelo nome ou tipo.",
-            schema: obj(json!({"query": s("Parte do nome ou do tipo")}), json!(["query"])),
+            description: "Lê fichas inteiras da base de dados pelo nome, tipo ou história.",
+            schema: obj(json!({"query": s("Parte do nome, do tipo ou da história")}), json!(["query"])),
         },
     ]
 }
@@ -79,6 +110,10 @@ pub fn is_write(tool: &str) -> bool {
 }
 pub fn changes_something(tool: &str) -> bool {
     is_write(tool) || matches!(tool, "update_memory" | "save_records")
+}
+
+pub fn changed(actions: &[Action]) -> bool {
+    actions.iter().any(|a| a.ok && changes_something(&a.tool))
 }
 
 pub struct Env<'a> {
@@ -107,7 +142,8 @@ pub fn target_of(input: &Value) -> String {
 pub fn run(env: &mut Env, call: &Call) -> Result<Outcome> {
     match call.name.as_str() {
         "list_files" => {
-            let l = files::list(env.root)?;
+            let mut l = files::list(env.root)?;
+            l.retain(|f| !mirror::is_mirror(&f.path));
             let text = if l.is_empty() {
                 "A pasta do projeto está vazia.".into()
             } else {
@@ -146,6 +182,7 @@ pub fn run(env: &mut Env, call: &Call) -> Result<Outcome> {
                 base: Option<bool>,
             }
             let i: In = parse(&call.input)?;
+            not_mirror(&i.path)?;
             must_read_base(env, &i.path)?;
             if i.content.trim().is_empty() {
                 return err("O conteúdo veio vazio. Nada foi gravado.");
@@ -180,6 +217,7 @@ pub fn run(env: &mut Env, call: &Call) -> Result<Outcome> {
                 new_text: String,
             }
             let i: In = parse(&call.input)?;
+            not_mirror(&i.path)?;
             must_read_base(env, &i.path)?;
             let text = files::read_text(env.root, &i.path)?;
             let hits = if i.old_text.is_empty() { 0 } else { text.matches(&i.old_text).count() };
@@ -246,6 +284,8 @@ pub fn run(env: &mut Env, call: &Call) -> Result<Outcome> {
         "save_records" => {
             #[derive(Deserialize)]
             struct R {
+                #[serde(default)]
+                story: String,
                 kind: String,
                 name: String,
                 content: String,
@@ -263,11 +303,11 @@ pub fn run(env: &mut Env, call: &Call) -> Result<Outcome> {
             for r in i.records {
                 let id = old
                     .iter()
-                    .find(|o| o.kind.to_lowercase() == r.kind.to_lowercase() && o.name.to_lowercase() == r.name.to_lowercase())
+                    .find(|o| o.story.to_lowercase() == r.story.trim().to_lowercase() && o.kind.to_lowercase() == r.kind.to_lowercase() && o.name.to_lowercase() == r.name.to_lowercase())
                     .map(|o| o.id.clone())
                     .unwrap_or_else(new_id);
                 names.push(r.name.clone());
-                env.db.save_record(&Record { id, project_id: env.project_id.into(), kind: r.kind, name: r.name, content: r.content })?;
+                env.db.save_record(&Record { id, project_id: env.project_id.into(), story: r.story.trim().into(), kind: r.kind, name: r.name, content: r.content })?;
             }
             let detail = names.join(", ");
             Ok(Outcome { target: "Fichas".into(), content: format!("Fichas gravadas: {detail}"), detail })
@@ -283,12 +323,12 @@ pub fn run(env: &mut Env, call: &Call) -> Result<Outcome> {
                 .db
                 .records(env.project_id)?
                 .into_iter()
-                .filter(|r| r.name.to_lowercase().contains(&q) || r.kind.to_lowercase().contains(&q))
+                .filter(|r| r.name.to_lowercase().contains(&q) || r.kind.to_lowercase().contains(&q) || r.story.to_lowercase().contains(&q))
                 .collect();
             let content = if hits.is_empty() {
                 "Nenhuma ficha encontrada.".into()
             } else {
-                hits.iter().map(|r| format!("## {} ({})\n{}", r.name, r.kind, r.content)).collect::<Vec<_>>().join("\n\n")
+                hits.iter().map(|r| format!("## {} ({}{})\n{}", r.name, r.kind, if r.story.is_empty() { String::new() } else { format!(", história: {}", r.story) }, r.content)).collect::<Vec<_>>().join("\n\n")
             };
             Ok(Outcome { target: i.query, detail: format!("{} fichas", hits.len()), content })
         }
@@ -298,6 +338,13 @@ pub fn run(env: &mut Env, call: &Call) -> Result<Outcome> {
 
 pub fn norm(path: &str) -> String {
     path.trim().replace('\\', "/").trim_start_matches("./").to_string()
+}
+
+fn not_mirror(path: &str) -> Result<()> {
+    if mirror::is_mirror(path) {
+        return err("Este arquivo é escrito pelo app a partir do banco. Use save_records para as fichas e update_memory para a memória. Nada foi gravado.");
+    }
+    Ok(())
 }
 
 /// Emma antiga escrevia sem olhar os arquivos que guiam o projeto. Aqui o app não deixa.

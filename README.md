@@ -5,11 +5,14 @@ Agente pessoal que roda dentro do app, no Android, no Windows e no Linux. Só o 
 ## O que esta versão faz
 
 - Chat com streaming, usando Anthropic ou qualquer serviço compatível com OpenAI.
-- Projetos com pasta, instruções, conversas, memória e fichas próprias.
+- Ela responde na hora. Criar e mudar arquivos vira um trabalho em segundo plano, com cartão próprio no chat, e a conversa segue livre. Dá para mandar recado para um trabalho que está rodando. O aviso de pronto entra no fim da conversa.
+- Projetos com pasta, instruções, conversas, memória e fichas próprias. As fichas são separadas por história.
+- A pasta do projeto é um espelho: `Memória do projeto.md` e `Fichas/<história>/` são arquivos comuns, e o que for editado neles por fora entra no app.
+- Explorador de arquivos no app: criar, renomear, mover, excluir (com cópia em `.lumna/lixeira`), fixar e abrir com o markdown formatado.
 - Perfis Chat, História e Código. Mudam a personalidade, o modelo e o esforço. Todos usam as mesmas ferramentas, então nenhum pede para trocar de modo.
 - Memória do projeto (status, feito, pendente, onde paramos, instruções de trabalho), lida em toda tarefa e atualizada pela IA.
 - Leitura e escrita de arquivos só dentro da pasta do projeto. A versão anterior de cada arquivo fica em `.lumna/historico`.
-- Gasto por tarefa, projeto e mês. Perto do limite, a tarefa pausa e pergunta.
+- Gasto por tarefa (a resposta e cada trabalho têm o próprio limite), projeto e mês. Perto do limite, a tarefa pausa e pergunta.
 - Tempo máximo sem resposta, erro real na tela e retomada do último passo salvo.
 
 ### Quando a IA diz que fez e não fez
@@ -20,10 +23,11 @@ A conferência de frases é por palavras em português e pode errar para os dois
 
 ## Limites conhecidos
 
-- No Android não há terminal nem execução de código. Os projetos ficam na área do app, com importar e exportar. Desinstalar apaga tudo.
+- No Android não há terminal nem execução de código. Os projetos ficam em `Documentos/Lumna` depois que o acesso aos arquivos é liberado, e voltam inteiros se o app for reinstalado. Sem liberar, ficam na área do app e somem com ele. A chave de API sempre precisa ser digitada de novo.
 - No Linux, sem GNOME Keyring ou KWallet, a chave de API vale só até fechar o app.
 - O gasto é calculado pelos preços cadastrados. Quando o provedor não informa o consumo, ou a resposta cai no meio, o app estima.
-- Subtarefas criadas pela IA, voz, imagem e sincronização ainda não existem. O motor já roda tarefas em paralelo e o banco já registra um diário de mudanças.
+- Se a mesma ficha mudar no app e no arquivo ao mesmo tempo, vale o arquivo. Apagar uma ficha por fora não a exclui; pelo app, sim.
+- Voz, imagem e sincronização ainda não existem. O motor já roda tarefas em paralelo e o banco já registra um diário de mudanças.
 
 ## Instalar
 
@@ -37,7 +41,7 @@ Os instaladores saem em Actions, na execução mais recente de "Testes e instala
 | Fedora | `.rpm` |
 | Arch, x86_64 e arm64 | `PKGBUILD` e `.tar.gz` juntos na mesma pasta, depois `makepkg -si` |
 
-Para o APK novo atualizar o anterior, ele precisa ter sempre a mesma assinatura. Crie uma chave com `keytool`, guarde uma cópia e cadastre nos segredos do repositório `ANDROID_KEYSTORE_B64` (o arquivo em base64) e `ANDROID_KEYSTORE_PASS`. Sem isso, o APK sai como `Lumna-teste` e exige desinstalar o anterior.
+Para o APK novo atualizar o anterior, ele precisa ter sempre a mesma assinatura. Crie uma chave com `keytool`, guarde uma cópia e cadastre nos segredos do repositório `ANDROID_KEYSTORE_B64` (o arquivo em base64) e `ANDROID_KEYSTORE_PASS`. Sem isso, o APK sai como `Lumna-teste` e exige desinstalar o anterior. Com o acesso aos arquivos liberado, isso não apaga os projetos.
 
 ## Desenvolver
 

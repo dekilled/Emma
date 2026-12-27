@@ -2,12 +2,13 @@ import { ArrowUp, Check, Square, TriangleAlert } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Action, Boot, Conversation, ConversationData, isAndroid, Task, usd } from "./api";
+import { Action, Boot, Conversation, ConversationData, filesHidden, isAndroid, Task, usd } from "./api";
 import type { Live } from "./App";
+import { ShowFolder } from "./Files";
 
 const TOOLS: Record<string, string> = {
   write_file: "Gravou", edit_file: "Editou", read_file: "Leu", list_files: "Olhou a pasta",
-  update_memory: "Atualizou", save_records: "Gravou", read_records: "Consultou fichas",
+  start_work: "Abriu o trabalho", adjust_work: "Passou o recado para", update_memory: "Atualizou", save_records: "Gravou", read_records: "Consultou fichas",
 };
 
 const Text = memo(({ text }: { text: string }) => (
@@ -61,6 +62,19 @@ function TaskFoot({ t, live, onResume, onStop }: { t: Task; live?: Live[string];
       )}
       <small className="cost">{usd(t.cost_usd)}</small>
     </>
+  );
+}
+
+const DONE: Record<string, string> = { done: "Pronto", failed: "Falhou", stopped: "Parado", interrupted: "Interrompido", paused_budget: "Pausado no limite" };
+
+/** Um trabalho em segundo plano, no ponto da conversa em que começou. */
+function Work({ t, actions, live, ...on }: { t: Task; actions: Action[]; live?: Live[string]; onResume: (t: Task, extra: number) => void; onStop: (t: Task) => void }) {
+  return (
+    <section className="work" data-status={t.status} aria-label={`Trabalho: ${t.request.split("\n")[0]}`}>
+      <header><strong>{t.request.split("\n")[0]}</strong>{t.status !== "running" && <small>{DONE[t.status]}</small>}</header>
+      <Receipts actions={actions} />
+      <TaskFoot t={t} live={live} {...on} />
+    </section>
   );
 }
 
@@ -119,16 +133,22 @@ export default function Chat({ boot, conv, data, live, onSend, onResume, onStop,
               {ready ? <p>Me conta o que vamos fazer, ou pergunta onde paramos.</p> : (
                 <><p>Falta a chave de API para eu acordar.</p><button className="primary" onClick={onSettings}>Cadastrar chave</button></>
               )}
+              {filesHidden() && <ShowFolder />}
             </div>
           )}
           {data?.messages.map((m) => {
             if (m.role === "user") return <div key={m.id} className="mine">{m.text}</div>;
             const t = data.tasks.find((x) => x.id === m.task_id);
             const l = m.task_id ? live[m.task_id] : undefined;
+            if (m.role === "work")
+              return t && <Work key={m.id} t={t} live={l} actions={data.actions.filter((a) => a.task_id === t.id)} onResume={onResume} onStop={onStop} />;
+            // O aviso de pronto: os recibos e o gasto já estão no cartão do trabalho.
+            if (t?.parent_id) return <article key={m.id} className="hers"><Text text={m.text} /></article>;
             return (
               <article key={m.id} className="hers">
                 <Text text={l?.text ?? m.text} />
-                <Receipts actions={data.actions.filter((a) => a.task_id === m.task_id)} />
+                {/* O trabalho aberto já aparece no próprio cartão, logo abaixo. */}
+                <Receipts actions={data.actions.filter((a) => a.task_id === m.task_id && !(a.ok && a.tool === "start_work"))} />
                 {t && <TaskFoot t={t} live={l} onResume={onResume} onStop={onStop} />}
               </article>
             );

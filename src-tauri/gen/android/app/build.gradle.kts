@@ -19,7 +19,9 @@ android {
     namespace = "app.lumna.harness"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "app.lumna.harness"
+        // Diferente do namespace: a primeira versão de teste saiu com assinatura descartável, e com
+        // outro identificador esta instala ao lado dela, sem apagar os projetos de lá.
+        applicationId = "app.lumna.emma"
         minSdk = 26
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()

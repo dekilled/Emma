@@ -1,34 +1,37 @@
-import { open, save } from "@tauri-apps/plugin-dialog";
-import { readFile, writeFile } from "@tauri-apps/plugin-fs";
-import { Download, FileUp, Pin, Plus, Trash2, X } from "lucide-react";
+import { Plus, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { call, Memory, MemoryItem, Project, ProjectData, Rec, usd } from "./api";
+import Files from "./Files";
 import { Field } from "./ui";
 
 type Ask = (a: { text: string; yes: string; run: () => void }) => void;
-type Props = { project: Project; data: ProjectData; reload: () => Promise<void>; onError: (e: unknown) => void; onClose: () => void; onAsk: Ask };
+type Props = { projects: Project[]; onProject: (p: Project) => void; project: Project; data: ProjectData; reload: () => Promise<void>; onError: (e: unknown) => void; onClose: () => void; onAsk: Ask };
 
 const STATUS = { running: "Rodando", done: "Pronta", failed: "Falhou", stopped: "Parada", interrupted: "Interrompida", paused_budget: "Pausada no limite" };
 const TABS = ["Memória", "Fichas", "Arquivos", "Tarefas"] as const;
 
-const toB64 = (b: Uint8Array) => {
-  let s = "";
-  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
-  return btoa(s);
-};
-const fromB64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
-
 export default function Panel(p: Props) {
   const [tab, setTab] = useState<(typeof TABS)[number]>("Memória");
+  // Conversa que terminou bem não é tarefa; o trabalho que ela abriu é.
+  const tasks = p.data.tasks.filter((t) => t.parent_id || t.status !== "done");
   return (
     <aside className="panel" aria-label="Projeto">
+      <header className="panel-project">
+        <label>
+          <span>Projeto</span>
+          <select aria-label="Projeto mostrado" value={p.project.id} onChange={(e) => p.onProject(p.projects.find((x) => x.id === e.target.value)!)}>
+            {p.projects.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+          </select>
+        </label>
+        <button className="icon" aria-label="Fechar painel" onClick={p.onClose}><X /></button>
+      </header>
       <header>
         <div className="tabs" role="tablist">
           {TABS.map((t) => <button key={t} role="tab" aria-selected={t === tab} onClick={() => setTab(t)}>{t}</button>)}
         </div>
-        <button className="icon" aria-label="Fechar painel" onClick={p.onClose}><X /></button>
       </header>
       <div className="panel-body">
+        {p.data.sync_error && <p className="form-error" role="alert">A pasta do projeto não pôde ser atualizada: {p.data.sync_error}</p>}
         {tab === "Memória" && <MemoryTab {...p} />}
         {tab === "Fichas" && <Records {...p} />}
         {tab === "Arquivos" && <Files {...p} />}
@@ -36,14 +39,14 @@ export default function Panel(p: Props) {
           <>
             <p className="dim">{usd(p.data.spending.project)} neste projeto, {usd(p.data.spending.total)} no total.</p>
             <ul className="plain">
-              {p.data.tasks.map((t) => (
+              {tasks.map((t) => (
                 <li key={t.id} className="task" data-status={t.status}>
-                  <b>{STATUS[t.status]}</b><span>{t.request}</span>
+                  <b>{STATUS[t.status]}</b><span>{t.request.split("\n")[0]}</span>
                   <small>{new Date(t.created_at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}, {usd(t.cost_usd)}</small>
                 </li>
               ))}
             </ul>
-            {!p.data.tasks.length && <p className="dim">Nenhuma tarefa ainda.</p>}
+            {!tasks.length && <p className="dim">Nenhuma tarefa ainda.</p>}
           </>
         )}
       </div>
@@ -93,14 +96,22 @@ function MemoryTab({ project, data, reload, onError }: Props) {
   );
 }
 
+const ALL = "";
+
 function Records({ project, data, reload, onError, onAsk }: Props) {
-  const blank: Rec = { id: "", project_id: project.id, kind: "personagem", name: "", content: "" };
+  const stories = [...new Set(data.records.map((r) => r.story).filter(Boolean))];
+  const [pick, setPick] = useState<string>();
+  const story = pick !== undefined && (pick === ALL || stories.includes(pick)) ? pick : stories[0] ?? ALL;
   const [edit, setEdit] = useState<Rec>();
   if (edit)
     return (
-      <form className="stack" onSubmit={(e) => { e.preventDefault(); call("record_save", { record: edit }).then(reload).then(() => setEdit(undefined)).catch(onError); }}>
+      <form className="stack" onSubmit={(e) => { e.preventDefault(); call("record_save", { record: edit }).then(reload).then(() => { setPick(edit.story.trim()); setEdit(undefined); }).catch(onError); }}>
+        <Field label="História" hint="Vazio quando vale para o projeto inteiro.">
+          <input list="historias" value={edit.story} onChange={(e) => setEdit({ ...edit, story: e.target.value })} />
+        </Field>
+        <datalist id="historias">{stories.map((s) => <option key={s} value={s} />)}</datalist>
         <Field label="Tipo"><input value={edit.kind} onChange={(e) => setEdit({ ...edit, kind: e.target.value })} /></Field>
-        <Field label="Nome"><input autoFocus value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} /></Field>
+        <Field label="Nome"><input value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} /></Field>
         <Field label="Conteúdo"><textarea rows={12} value={edit.content} onChange={(e) => setEdit({ ...edit, content: e.target.value })} /></Field>
         <div className="buttons">
           {edit.id && <button type="button" className="danger" onClick={() => onAsk({ text: `Apagar a ficha "${edit.name}"?`, yes: "Apagar ficha", run: () => call("delete", { table: "records", id: edit.id }).then(reload).then(() => setEdit(undefined)).catch(onError) })}>Apagar</button>}
@@ -109,67 +120,22 @@ function Records({ project, data, reload, onError, onAsk }: Props) {
         </div>
       </form>
     );
+  const shown = data.records.filter((r) => r.story === story);
   return (
     <>
-      <button onClick={() => setEdit(blank)}><Plus /> Nova ficha</button>
-      {!data.records.length && <p className="dim">Personagens, lugares, regras e decisões ficam aqui. A Emma cria e atualiza as fichas enquanto trabalha.</p>}
+      {stories.length > 0 && (
+        <div className="chips" role="radiogroup" aria-label="História">
+          {stories.map((s) => <button key={s} role="radio" aria-checked={s === story} onClick={() => setPick(s)}>{s}</button>)}
+          <button role="radio" aria-checked={story === ALL} onClick={() => setPick(ALL)}>Projeto inteiro</button>
+        </div>
+      )}
+      <button onClick={() => setEdit({ id: "", project_id: project.id, story, kind: "personagem", name: "", content: "" })}><Plus /> Nova ficha</button>
+      {!shown.length && <p className="dim">{stories.length ? "Nenhuma ficha que valha para o projeto inteiro." : "Personagens, lugares, regras e decisões ficam aqui, separados por história. A Emma cria e atualiza as fichas enquanto trabalha."}</p>}
       <ul className="plain">
-        {data.records.map((r) => (
+        {shown.map((r) => (
           <li key={r.id}><button className="card" onClick={() => setEdit(r)}><b>{r.name}</b> <small>{r.kind}</small><span>{r.content}</span></button></li>
         ))}
       </ul>
-    </>
-  );
-}
-
-function Files({ project, data, reload, onError }: Props) {
-  const [file, setFile] = useState<{ path: string; text: string; saved: string }>();
-  async function importar() {
-    const got = await open({ multiple: true });
-    for (const f of [got ?? []].flat()) {
-      const name = decodeURIComponent(f).split(/[\\/:]/).pop() || "arquivo";
-      await call("file_import", { project_id: project.id, path: name, base64: toB64(await readFile(f)) });
-    }
-    await reload();
-  }
-  async function exportar() {
-    const to = await save({ defaultPath: `${project.name}.zip`, filters: [{ name: "Zip", extensions: ["zip"] }] });
-    if (to) await writeFile(to, fromB64(await call<string>("project_export", { id: project.id })));
-  }
-  if (file)
-    return (
-      <div className="stack">
-        <b className="path">{file.path}</b>
-        <textarea className="editor" value={file.text} aria-label={`Conteúdo de ${file.path}`} onChange={(e) => setFile({ ...file, text: e.target.value })} />
-        <div className="buttons">
-          <button onClick={() => setFile(undefined)}>{file.text === file.saved ? "Voltar" : "Descartar mudanças"}</button>
-          <button className="primary" disabled={file.text === file.saved}
-            onClick={() => call("file_write", { project_id: project.id, path: file.path, content: file.text }).then(reload).then(() => setFile(undefined)).catch(onError)}>Salvar arquivo</button>
-        </div>
-      </div>
-    );
-  return (
-    <>
-      <div className="buttons start">
-        <button onClick={() => importar().catch(onError)}><FileUp /> Importar</button>
-        <button onClick={() => exportar().catch(onError)}><Download /> Exportar zip</button>
-      </div>
-      <p className="dim path">{project.folder}</p>
-      {data.files.length > 0 && <p className="dim">O alfinete marca um arquivo-base: a Emma o consulta em toda tarefa.</p>}
-      <ul className="plain">
-        {data.files.map((f) => {
-          const base = data.base_files.includes(f.path);
-          return (
-            <li key={f.path} className="file">
-              <button className="row" onClick={() => call<string>("file_read", { project_id: project.id, path: f.path }).then((text) => setFile({ path: f.path, text, saved: text })).catch(onError)}>
-                {f.path} <small>{f.size < 1024 ? `${f.size} B` : `${Math.round(f.size / 1024)} KB`}</small>
-              </button>
-              <button className="icon pin" aria-pressed={base} aria-label={`Arquivo-base: ${f.path}`} onClick={() => call("file_base", { project_id: project.id, path: f.path, on: !base }).then(reload).catch(onError)}><Pin /></button>
-            </li>
-          );
-        })}
-      </ul>
-      {!data.files.length && <p className="dim">Nenhum arquivo ainda. Peça um para a Emma ou importe.</p>}
     </>
   );
 }

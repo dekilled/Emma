@@ -1,5 +1,5 @@
 // Mesmo roteiro do Linux para Windows (WebView2) e Android (WebView), pela porta de depuração.
-// Uso: node cdp.mjs criar|reabrir <http://127.0.0.1:9222 | android:pacote> http://endereco-do-modelo-simulado
+// Uso: node cdp.mjs criar|reabrir|reinstalado <http://127.0.0.1:9222 | android:pacote> http://endereco-do-modelo-simulado
 import { mkdirSync } from "node:fs";
 import { _android, chromium } from "playwright-core";
 
@@ -57,10 +57,29 @@ try {
     await page.getByRole("button", { name: "Criar projeto" }).click();
     await page.locator(".title strong", { hasText: "O Farol" }).waitFor();
     await send("manda ver no cap 1");
+    await page.getByText("pode ir falando comigo").waitFor();
+    await page.locator(".work .working").waitFor();
     await page.getByText("O próximo é a chegada ao farol").waitFor();
     await page.getByText("conferido no disco").waitFor();
     await page.locator(".working").waitFor({ state: "detached" });
     await shot("chat");
+    await page.getByLabel("Memória e arquivos").click();
+    await page.getByRole("tab", { name: "Fichas" }).click();
+    await page.getByRole("radio", { name: "O Farol" }).waitFor();
+    await shot("fichas");
+    await page.getByRole("tab", { name: "Arquivos" }).click();
+    await page.getByRole("button", { name: "capitulos", exact: true }).click();
+    await page.getByRole("button", { name: /^01\.md/ }).click();
+    await page.locator(".viewer h1", { hasText: "Capítulo 1" }).waitFor();
+    await shot("leitura");
+  } else if (step === "reinstalado") {
+    // Banco novo: o projeto volta da pasta Documentos/Lumna, sem a chave.
+    await page.locator(".title strong", { hasText: "O Farol" }).waitFor();
+    await page.getByText("O próximo é a chegada ao farol").waitFor();
+    await page.getByLabel("Memória e arquivos").click();
+    await page.locator(".panel textarea").first().waitFor();
+    if (!(await page.locator(".panel textarea").first().inputValue()).includes("Lívia vai ao farol")) throw new Error("a memória não voltou");
+    await shot("reinstalado");
   } else {
     await page.getByText("O próximo é a chegada ao farol").waitFor();
     await menu();

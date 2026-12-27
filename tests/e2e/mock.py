@@ -12,12 +12,16 @@ class H(BaseHTTPRequestHandler):
         w=lambda s:(self.wfile.write(s.encode()),self.wfile.flush())
         w(ev('message_start',message=dict(id='m',type='message',role='assistant',model=b['model'],content=[],stop_reason=None,stop_sequence=None,stop_details=None,container=None,usage={**U,'cache_creation':None,'inference_geo':None,'output_tokens_details':None,'server_tool_use':None,'service_tier':'standard','speed':None})))
         text,tools='',[]
+        front='start_work' in json.dumps(b['tools'])
+        ask=last.split('</contexto_do_app>')[-1]
         if 'tool_result' in last: text='Capítulo 1 pronto em `capitulos/01.md`, com a Lívia já na ficha.\n\nO próximo é a chegada ao farol. Bora?'
         elif 'onde paramos' in last.split('</contexto_do_app>')[-1]:
             ok='Lívia vai ao farol' in last and 'capitulos/01.md' in last
             text='Paramos no fim do **capítulo 1**, salvo em `capitulos/01.md`. Agora a Lívia vai ao farol.' if ok else 'Não achei registro.'
-        elif 'devagar' in last.split('</contexto_do_app>')[-1]: time.sleep(20)
-        else: tools=[('write_file',dict(path='capitulos/01.md',content='# Capítulo 1\n\n'+'A maré subiu antes do sol. '*40)),('save_records',dict(records=[dict(kind='personagem',name='Lívia',content='Faroleira, 31 anos, teimosa e boa de conversa.')])),('update_memory',dict(status='Capítulo 1 pronto',where_stopped='No capítulo 2, Lívia vai ao farol',done=['Capítulo 1'],pending=['Capítulo 2: a chegada ao farol']))]; text='Bora! Já estou escrevendo.'
+        elif front and ('manda ver' in ask or 'devagar' in ask): tools=[('start_work',dict(say='Bora! Já comecei, pode ir falando comigo.',title='Escrever devagar' if 'devagar' in ask else 'Escrever o capítulo 1',brief=('devagar' if 'devagar' in ask else 'Capítulo 1 completo')))]
+        elif front: text='Tô aqui sim, e o capítulo segue andando.'
+        elif 'devagar' in ask: time.sleep(20)
+        else: tools=[('write_file',dict(path='capitulos/01.md',content='# Capítulo 1\n\n'+'A maré subiu antes do sol. '*40)),('save_records',dict(records=[dict(story='O Farol',kind='personagem',name='Lívia',content='Faroleira, 31 anos, teimosa e boa de conversa.')])),('update_memory',dict(status='Capítulo 1 pronto',where_stopped='No capítulo 2, Lívia vai ao farol',done=['Capítulo 1'],pending=['Capítulo 2: a chegada ao farol']))]; time.sleep(4)
         i=0
         w(ev('content_block_start',index=0,content_block=dict(type='text',text='',citations=None)))
         for k in range(0,len(text),6): w(ev('content_block_delta',index=0,delta=dict(type='text_delta',text=text[k:k+6]))); time.sleep(.01)

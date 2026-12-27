@@ -60,6 +60,9 @@ CREATE TABLE base_files(id TEXT PRIMARY KEY, project_id TEXT NOT NULL, path TEXT
   device_id TEXT, updated_at TEXT, deleted_at TEXT);
 ";
 
+/// Fichas separadas por história dentro do projeto.
+const SCHEMA_V2: &str = "ALTER TABLE records ADD COLUMN story TEXT NOT NULL DEFAULT '';";
+
 pub fn new_id() -> String {
     uuid::Uuid::now_v7().to_string()
 }
@@ -95,7 +98,7 @@ impl Db {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "FULL")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version > 1 {
+        if version > 2 {
             return err("Este banco foi criado por uma versão mais nova do Lumna. Atualize o app.");
         }
         if version == 0 {
@@ -114,6 +117,12 @@ impl Db {
                 }
             }
             tx.pragma_update(None, "user_version", 1)?;
+            tx.commit()?;
+        }
+        if version < 2 {
+            let tx = conn.transaction()?;
+            tx.execute_batch(SCHEMA_V2)?;
+            tx.pragma_update(None, "user_version", 2)?;
             tx.commit()?;
         }
         let device = conn.query_row("SELECT value FROM meta WHERE key='device_id'", [], |r| r.get(0))?;
@@ -273,6 +282,14 @@ impl Db {
     pub fn project(&self, id: &str) -> Result<Project> {
         self.one("Projeto", "SELECT * FROM projects WHERE id=?1 AND deleted_at IS NULL", id, project)
     }
+    pub fn revive_project(&self, id: &str) -> Result<()> {
+        self.c().execute("UPDATE projects SET deleted_at=NULL,updated_at=?2 WHERE id=?1", params![id, now()])?;
+        Ok(())
+    }
+    /// Inclui os projetos tirados da lista, para não trazê-los de volta sem pedido.
+    pub fn project_known(&self, id: &str) -> Result<bool> {
+        Ok(self.c().query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)", [id], |r| r.get(0))?)
+    }
     pub fn save_project(&self, id: &str, name: &str, instructions: &str, folder: &str) -> Result<Project> {
         self.c().execute(
             "INSERT INTO projects(id,name,instructions,folder,device_id,updated_at) VALUES(?1,?2,?3,?4,?5,?6)
@@ -322,15 +339,22 @@ impl Db {
         )?;
         Ok(m)
     }
+    pub fn restore_message(&self, m: &Message) -> Result<()> {
+        self.c().execute(
+            "INSERT OR IGNORE INTO messages(id,conversation_id,task_id,role,text,created_at,device_id,updated_at) VALUES(?1,?2,NULL,?3,?4,?5,?6,?5)",
+            params![m.id, m.conversation_id, m.role, m.text, m.created_at, self.device],
+        )?;
+        Ok(())
+    }
     pub fn set_reply(&self, task_id: &str, text: &str) -> Result<()> {
         self.c().execute(
-            "UPDATE messages SET text=?2,updated_at=?3 WHERE task_id=?1 AND role='assistant'",
+            "UPDATE messages SET text=?2,updated_at=?3 WHERE task_id=?1 AND role<>'user'",
             params![task_id, text, now()],
         )?;
         Ok(())
     }
     pub fn reply(&self, task_id: &str) -> Result<Message> {
-        self.one("Mensagem", "SELECT * FROM messages WHERE task_id=?1 AND role='assistant'", task_id, message)
+        self.one("Mensagem", "SELECT * FROM messages WHERE task_id=?1 AND role<>'user' ORDER BY id DESC LIMIT 1", task_id, message)
     }
 
     // Tarefas
@@ -370,6 +394,22 @@ impl Db {
             params![id, status, error, warning, now(), self.device],
         )?;
         self.task(id)
+    }
+    pub fn running_works(&self, project_id: &str) -> Result<Vec<Task>> {
+        self.many(
+            &format!("{TASK_SQL} WHERE t.project_id=?1 AND t.parent_id IS NOT NULL AND t.status='running' ORDER BY t.id"),
+            [project_id],
+            task,
+        )
+    }
+    /// Algum arquivo já foi gravado de verdade neste projeto.
+    pub fn has_writes(&self, project_id: &str) -> Result<bool> {
+        Ok(self.c().query_row(
+            "SELECT EXISTS(SELECT 1 FROM actions a JOIN tasks t ON t.id=a.task_id
+             WHERE t.project_id=?1 AND a.ok=1 AND a.tool IN ('write_file','edit_file'))",
+            [project_id],
+            |r| r.get(0),
+        )?)
     }
     pub fn raise_limit(&self, id: &str, extra: f64) -> Result<()> {
         self.c().execute(
@@ -485,12 +525,13 @@ impl Db {
     }
     pub fn records(&self, project_id: &str) -> Result<Vec<Record>> {
         self.many(
-            "SELECT * FROM records WHERE project_id=?1 AND deleted_at IS NULL ORDER BY kind,name",
+            "SELECT * FROM records WHERE project_id=?1 AND deleted_at IS NULL ORDER BY story,kind,name",
             [project_id],
             |r| {
                 Ok(Record {
                     id: r.get("id")?,
                     project_id: r.get("project_id")?,
+                    story: r.get("story")?,
                     kind: r.get("kind")?,
                     name: r.get("name")?,
                     content: r.get("content")?,
@@ -500,9 +541,9 @@ impl Db {
     }
     pub fn save_record(&self, r: &Record) -> Result<()> {
         self.c().execute(
-            "INSERT INTO records(id,project_id,kind,name,content,device_id,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7)
-             ON CONFLICT(id) DO UPDATE SET kind=?3,name=?4,content=?5,device_id=?6,updated_at=?7",
-            params![r.id, r.project_id, r.kind, r.name, r.content, self.device, now()],
+            "INSERT INTO records(id,project_id,kind,name,content,device_id,updated_at,story) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
+             ON CONFLICT(id) DO UPDATE SET kind=?3,name=?4,content=?5,device_id=?6,updated_at=?7,story=?8",
+            params![r.id, r.project_id, r.kind, r.name, r.content, self.device, now(), r.story.trim()],
         )?;
         Ok(())
     }

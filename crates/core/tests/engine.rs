@@ -98,6 +98,31 @@ async fn server(script: impl Fn(usize, &Value) -> R + Send + Sync + 'static) -> 
     (url, bodies)
 }
 
+fn is_front(body: &Value) -> bool {
+    body["tools"].to_string().contains("start_work")
+}
+fn begin(title: &str) -> R {
+    claude("", &[("start_work", json!({"say": "Bora! Já comecei aqui.", "title": title, "brief": "O que ele pediu."}))])
+}
+/// A conversa só abre o trabalho; o roteiro e os pedidos guardados são do trabalho.
+async fn worker(script: impl Fn(usize, &Value) -> R + Send + Sync + 'static) -> (String, Bodies) {
+    let seen: Bodies = Default::default();
+    let kept = seen.clone();
+    let (url, _) = server(move |_, body| {
+        if is_front(body) {
+            return begin("Fazer o pedido");
+        }
+        let n = {
+            let mut b = kept.lock().unwrap();
+            b.push(body.clone());
+            b.len() - 1
+        };
+        script(n, body)
+    })
+    .await;
+    (url, seen)
+}
+
 fn claude_start() -> Value {
     json!({"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-6","content":[],
         "stop_reason":null,"stop_sequence":null,"stop_details":null,"container":null,
@@ -195,6 +220,14 @@ impl App {
         }
         panic!("a tarefa não terminou");
     }
+    /// Manda a mensagem, espera a conversa responder e devolve o trabalho que ela abriu.
+    async fn send_work(&self, conv: &str, text: &str) -> String {
+        let front = self.send(conv, text);
+        assert_eq!(self.wait(conv, &front).await["status"], "done");
+        let c = self.call("conversation_open", json!({"id": conv}));
+        let w = c["tasks"].as_array().unwrap().iter().find(|t| t["parent_id"] == front.as_str()).expect("nenhum trabalho começou").clone();
+        w["id"].as_str().unwrap().into()
+    }
     fn reply(&self, task: &str) -> String {
         self.e.db.reply(task).unwrap().text
     }
@@ -209,6 +242,9 @@ fn last_user(body: &Value) -> String {
 async fn onde_paramos_depois_de_reabrir() {
     let (url, bodies) = server(|_, body| {
         let last = last_user(body);
+        if is_front(body) && !last.contains("onde paramos?") {
+            return begin("Escrever o capítulo 1");
+        }
         if last.contains("onde paramos?") {
             // O modelo simulado só sabe responder se a memória chegou no pedido.
             let ok = last.contains("Próximo: capítulo 2, a chegada ao farol") && last.contains("capitulos/01.md") && last.contains("Capítulo 1 escrito");
@@ -219,7 +255,7 @@ async fn onde_paramos_depois_de_reabrir() {
         }
         claude("Bora!", &[
             ("write_file", json!({"path": "capitulos/01.md", "content": "# Capítulo 1\n\nA maré subiu antes do sol, e Lívia já estava acordada."})),
-            ("save_records", json!({"records": [{"kind": "personagem", "name": "Lívia", "content": "Faroleira, 31 anos."}]})),
+            ("save_records", json!({"records": [{"story": "O Farol", "kind": "personagem", "name": "Lívia", "content": "Faroleira, 31 anos."}]})),
             ("update_memory", json!({"status": "Capítulo 1 pronto", "where_stopped": "Próximo: capítulo 2, a chegada ao farol", "done": ["Capítulo 1 escrito"], "pending": ["Capítulo 2"]})),
         ])
     })
@@ -232,7 +268,7 @@ async fn onde_paramos_depois_de_reabrir() {
         let p = app.call("project_create", json!({"name": "O Farol", "instructions": "Romance no litoral"}));
         pid = p["id"].clone();
         let c = app.conversation(&p);
-        let t = app.send(&c, "manda ver no cap 1");
+        let t = app.send_work(&c, "manda ver no cap 1").await;
         let t = app.wait(&c, &t).await;
         assert_eq!(t["status"], "done", "{t}");
         assert_eq!(t["warning"], Value::Null);
@@ -241,7 +277,12 @@ async fn onde_paramos_depois_de_reabrir() {
         // Duas voltas, cada uma: 100 entrada, 200 escrita em cache, 300 lida do cache, 50 saída.
         let want = 2.0 * (100.0 * 4.0 + 50.0 * 20.0 + 300.0 * 0.2 + 200.0 * 5.0) / 1e6;
         assert!((t["cost_usd"].as_f64().unwrap() - want).abs() < 1e-9, "{t}");
-        assert!(app.log.0.lock().unwrap().iter().any(|e| matches!(e, Event::Delta { .. })));
+        // Na conversa: pedido, resposta na hora, trabalho e, no fim, o aviso de pronto.
+        let c = app.call("conversation_open", json!({"id": c}));
+        let m: Vec<_> = c["messages"].as_array().unwrap().iter().map(|m| (m["role"].as_str().unwrap(), m["text"].as_str().unwrap())).collect();
+        assert_eq!(m.iter().map(|m| m.0).collect::<Vec<_>>(), ["user", "assistant", "work", "assistant"]);
+        assert_eq!(m[1].1, "Bora! Já comecei aqui.");
+        assert_eq!(m[3].1, "Capítulo 1 no arquivo capitulos/01.md. Bora pro 2?");
     }
     // Reabrir: motor e banco novos, conversa nova, nada em memória do processo.
     let app = open(dir.path());
@@ -254,18 +295,20 @@ async fn onde_paramos_depois_de_reabrir() {
 
     let b = bodies.lock().unwrap();
     // Dentro da tarefa o histórico só cresce, e o bloco de raciocínio volta intacto.
-    let (a, z) = (b[0]["messages"].as_array().unwrap(), b[1]["messages"].as_array().unwrap());
+    let (a, z) = (b[1]["messages"].as_array().unwrap(), b[2]["messages"].as_array().unwrap());
     let strip = |v: &Value| v.to_string().replace(",\"cache_control\":{\"type\":\"ephemeral\"}", "").replace("\"cache_control\":{\"type\":\"ephemeral\"},", "");
-    assert_eq!(strip(&a[0]), strip(&z[0]));
-    assert_eq!(b[0]["system"], b[1]["system"]);
-    assert_eq!(z[1]["content"][0]["signature"], "assinatura==");
+    for (a, z) in a.iter().zip(z) {
+        assert_eq!(strip(a), strip(z));
+    }
+    assert_eq!(b[1]["system"], b[2]["system"]);
+    assert_eq!(z[a.len()]["content"][0]["signature"], "assinatura==");
     assert!(b[0]["system"].to_string().contains("Romance no litoral"));
     assert_eq!(b[0]["output_config"]["effort"], "low");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn nao_aceita_dizer_que_fez_sem_fazer() {
-    let (url, bodies) = server(|n, _| match n {
+    let (url, bodies) = worker(|n, _| match n {
         0 => claude("Prontinho, escrevi o capítulo 1 todinho!", &[]),
         1 => claude("", &[("write_file", json!({"path": "cap1.md", "content": "Texto de verdade."}))]),
         2 => claude("Gravei em cap1.md.", &[]),
@@ -278,7 +321,7 @@ async fn nao_aceita_dizer_que_fez_sem_fazer() {
     app.setup(&url);
     let p = app.call("project_create", json!({"name": "P"}));
     let c = app.conversation(&p);
-    let t = app.send(&c, "faz o cap 1");
+    let t = app.send_work(&c, "faz o cap 1").await;
     let t = app.wait(&c, &t).await;
     assert_eq!(t["status"], "done");
     assert_eq!(t["warning"], Value::Null);
@@ -342,7 +385,7 @@ async fn erro_real_do_provedor_aparece() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn app_morto_no_meio_retoma_do_passo_salvo() {
-    let (url, bodies) = server(|n, _| match n {
+    let (url, bodies) = worker(|n, _| match n {
         0 => claude("", &[("write_file", json!({"path": "a.md", "content": "um"}))]),
         1 => R::Hang(vec![claude_start()]),
         2 => claude("", &[("update_memory", json!({"status": "a.md feito"}))]),
@@ -355,7 +398,7 @@ async fn app_morto_no_meio_retoma_do_passo_salvo() {
         let app = open(dir.path());
         app.setup(&url);
         c = app.conversation(&app.call("project_create", json!({"name": "P"})));
-        id = app.send(&c, "faz o a.md");
+        id = app.send_work(&c, "faz o a.md").await;
         while bodies.lock().unwrap().len() < 2 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -399,6 +442,10 @@ fn oa(delta: Value, finish: Value) -> Value {
 async fn compativel_com_openai() {
     let (url, bodies) = server(|n, _| match n {
         0 => R::Sse(vec![
+            oa(json!({"tool_calls":[{"index":0,"id":"w1","function":{"name":"start_work","arguments":"{\"say\":\"Já vou, coração.\",\"title\":\"Criar a.md\",\"brief\":\"olá\"}"}}]}), Value::Null),
+            oa(json!({}), json!("tool_calls")),
+        ]),
+        1 => R::Sse(vec![
             oa(json!({"role":"assistant","content":"Já vou, "}), Value::Null),
             oa(json!({"content":"coração."}), Value::Null),
             oa(json!({"tool_calls":[{"index":0,"id":"x1","function":{"name":"write_file","arguments":"{\"path\":\"a.md\","}}]}), Value::Null),
@@ -407,7 +454,7 @@ async fn compativel_com_openai() {
             oa(json!({}), json!("tool_calls")),
             json!({"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":100,"prompt_tokens_details":{"cached_tokens":400}}}),
         ]),
-        1 => R::Drop(vec![oa(json!({"content":"meia resp"}), Value::Null)]),
+        2 => R::Drop(vec![oa(json!({"content":"meia resp"}), Value::Null)]),
         _ => R::Sse(vec![oa(json!({"content":"Feito."}), json!("stop"))]),
     })
     .await;
@@ -415,14 +462,18 @@ async fn compativel_com_openai() {
     let app = open(dir.path());
     app.setup_openai(&url);
     let c = app.conversation(&app.call("project_create", json!({"name": "P"})));
-    let id = app.send(&c, "cria a.md");
+    let front = app.send(&c, "cria a.md");
+    app.wait(&c, &front).await;
+    assert_eq!(app.reply(&front), "Já vou, coração.");
+    let c0 = app.call("conversation_open", json!({"id": c}));
+    let id = c0["tasks"][1]["id"].as_str().unwrap().to_string();
     let t = app.wait(&c, &id).await;
     assert_eq!(t["status"], "done", "{t}");
-    assert_eq!(app.reply(&id), "Já vou, coração.\n\nFeito.", "a meia resposta foi descartada");
+    assert_eq!(app.reply(&id), "Feito.", "a meia resposta foi descartada");
     assert_eq!(std::fs::read_to_string(dir.path().join("projetos/P/a.md")).unwrap(), "olá, avó");
     let b = bodies.lock().unwrap();
-    assert_eq!(b.len(), 3);
-    assert_eq!(b[1]["messages"].as_array().unwrap().last().unwrap()["tool_call_id"], "x2");
+    assert_eq!(b.len(), 4);
+    assert_eq!(b[2]["messages"].as_array().unwrap().last().unwrap()["tool_call_id"], "x2");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -445,7 +496,7 @@ async fn duas_tarefas_ao_mesmo_tempo() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn arquivo_base_grande_precisa_ser_lido() {
-    let (url, _) = server(|n, _| match n {
+    let (url, _) = worker(|n, _| match n {
         0 => claude("", &[("write_file", json!({"path": "cap2.md", "content": "x"}))]),
         1 => claude("", &[("read_file", json!({"path": "biblia.md"}))]),
         2 => claude("", &[("read_file", json!({"path": "biblia.md", "offset": 60000}))]),
@@ -461,7 +512,7 @@ async fn arquivo_base_grande_precisa_ser_lido() {
     app.call("file_write", json!({"project_id": p["id"], "path": "biblia.md", "content": "a".repeat(70_000)}));
     app.call("file_base", json!({"project_id": p["id"], "path": "biblia.md", "on": true}));
     let c = app.conversation(&p);
-    let id = app.send(&c, "faz o 2");
+    let id = app.send_work(&c, "faz o 2").await;
     app.wait(&c, &id).await;
     let a = app.e.db.actions(&id).unwrap();
     assert!(!a[0].ok && a[0].detail.contains("biblia.md"));
@@ -483,4 +534,186 @@ async fn chave_nao_vaza_e_nao_muda_de_endereco() {
         assert!(!raw.windows(8).any(|w| w == b"sk-teste"), "chave no banco");
     }
     assert!(app.e.db.change_count().unwrap() > 0, "diário de mudanças ativo");
+}
+
+/// O pedido do Eric: ela responde na hora, continua conversando e só depois avisa que ficou pronto.
+#[tokio::test(flavor = "multi_thread")]
+async fn responde_antes_e_conversa_durante_o_trabalho() {
+    let (url, bodies) = server(|_, body| {
+        let last = last_user(body);
+        if is_front(body) {
+            if last.contains("deixa ela ruiva") {
+                let code = last.split("trabalho ").nth(1).unwrap().split(' ').next().unwrap().to_string();
+                return claude("", &[("adjust_work", json!({"say": "Ruiva, anotado!", "work": code, "note": "A Lívia é ruiva"}))]);
+            }
+            return if last.contains("e aí, tudo bem?") { claude("Tudo ótimo, e contigo?", &[]) } else { begin("Capítulo 1") };
+        }
+        if last.contains("Recado dele") {
+            return claude("", &[("write_file", json!({"path": "cap1.md", "content": "Lívia, ruiva."})), ("update_memory", json!({"status": "ok"}))]);
+        }
+        if last.contains("tool_result") && last.contains("cap1.md: ") {
+            return claude("Pronto, a Lívia ruiva está em cap1.md.", &[]);
+        }
+        // Fica olhando a pasta até o recado chegar, como um trabalho demorado.
+        std::thread::sleep(Duration::from_millis(100));
+        claude("", &[("list_files", json!({}))])
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup(&url);
+    app.call("settings_save", json!({"task_limit_usd": 5.0, "idle_secs": 30}));
+    let c = app.conversation(&app.call("project_create", json!({"name": "P"})));
+    let work = app.send_work(&c, "faz o cap 1").await;
+    assert!(!app.log.0.lock().unwrap().iter().any(|e| matches!(e, Event::Task { task } if task.id == work && task.status == "done")));
+    let running = || app.e.db.task(&work).unwrap().status == "running";
+    assert!(running(), "respondeu antes de o arquivo existir");
+    let chat = app.send(&c, "e aí, tudo bem?");
+    app.wait(&c, &chat).await;
+    assert_eq!(app.reply(&chat), "Tudo ótimo, e contigo?");
+    assert!(app.log.0.lock().unwrap().iter().any(|e| matches!(e, Event::Delta { task_id, .. } if *task_id == chat)), "texto em streaming");
+    assert!(running());
+    let note = app.send(&c, "deixa ela ruiva");
+    app.wait(&c, &note).await;
+    assert_eq!(app.reply(&note), "Ruiva, anotado!");
+    assert_eq!(app.wait(&c, &work).await["status"], "done");
+    assert_eq!(std::fs::read_to_string(dir.path().join("projetos/P/cap1.md")).unwrap(), "Lívia, ruiva.");
+    let open = app.call("conversation_open", json!({"id": c}));
+    assert_eq!(open["messages"].as_array().unwrap().last().unwrap()["text"], "Pronto, a Lívia ruiva está em cap1.md.");
+    let b = bodies.lock().unwrap();
+    assert_eq!(b.iter().filter(|b| is_front(b)).count(), 3, "cada resposta da conversa custa uma chamada só");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prometer_sem_comecar_nao_passa() {
+    let (url, _) = server(|n, body| match n {
+        0 => claude("Deixa comigo, já vou escrever!", &[]),
+        1 => begin("Capítulo 1"),
+        _ if is_front(body) => claude("?", &[]),
+        _ => claude("Não consegui decidir o tema.", &[]),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup(&url);
+    let c = app.conversation(&app.call("project_create", json!({"name": "P"})));
+    app.send_work(&c, "faz o cap 1").await;
+}
+
+#[tokio::test]
+async fn pasta_do_projeto_e_o_espelho_do_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    let p = app.call("project_create", json!({"name": "Contos"}));
+    let (pid, root) = (p["id"].clone(), dir.path().join("projetos/Contos"));
+    let open_p = || app.call("project_open", json!({"id": pid}));
+    let rec = |story: &str, name: &str, content: &str| {
+        app.call("record_save", json!({"record": {"id": "", "project_id": pid, "story": story, "kind": "personagem", "name": name, "content": content}}))
+    };
+    rec("O Farol", "Lívia", "Faroleira.");
+    rec("O Relojoeiro", "Lívia", "Relojoeira.");
+    app.call("memory_save", json!({"project_id": pid, "memory": {"work_instructions": "", "status": "Dois contos", "where_stopped": "No farol"}}));
+    app.call("memory_item_save", json!({"item": {"id": "", "project_id": pid, "text": "Revisar", "done": false}}));
+    assert_eq!(open_p()["sync_error"], Value::Null);
+    let farol = root.join("Fichas/O Farol/personagem - Lívia.md");
+    assert_eq!(std::fs::read_to_string(&farol).unwrap(), "Faroleira.\n");
+    assert_eq!(std::fs::read_to_string(root.join("Fichas/O Relojoeiro/personagem - Lívia.md")).unwrap(), "Relojoeira.\n");
+
+    // Edição, ficha nova e mudança de história feitas por fora, no explorador.
+    std::fs::write(&farol, "Faroleira, 31 anos.").unwrap();
+    std::fs::write(root.join("Fichas/O Farol/lugar - Farol.md"), "Torre branca.").unwrap();
+    std::fs::rename(root.join("Fichas/O Relojoeiro"), root.join("Fichas/O Conserto")).unwrap();
+    let mem = root.join("Memória do projeto.md");
+    let text = std::fs::read_to_string(&mem).unwrap().replace("- [ ] Revisar", "- [x] Revisar\n- [ ] Capa").replace("No farol", "Na torre");
+    std::fs::write(&mem, text).unwrap();
+    let d = open_p();
+    let recs: Vec<String> = d["records"].as_array().unwrap().iter()
+        .map(|r| format!("{}/{}/{}: {}", r["story"].as_str().unwrap(), r["kind"].as_str().unwrap(), r["name"].as_str().unwrap(), r["content"].as_str().unwrap())).collect();
+    assert_eq!(recs, ["O Conserto/personagem/Lívia: Relojoeira.", "O Farol/lugar/Farol: Torre branca.", "O Farol/personagem/Lívia: Faroleira, 31 anos."]);
+    assert_eq!(d["memory"]["where_stopped"], "Na torre");
+    assert_eq!(d["memory"]["status"], "Dois contos");
+    let items: Vec<_> = d["items"].as_array().unwrap().iter().map(|i| (i["text"].as_str().unwrap(), i["done"].as_bool().unwrap())).collect();
+    assert!(items.contains(&("Revisar", true)) && items.contains(&("Capa", false)) && items.len() == 2, "{items:?}");
+
+    // Explorador do app: cria, move, renomeia e exclui, sem cobrir nada.
+    let f = |cmd: &str, a: Value| { let mut a = a; a["project_id"] = pid.clone(); dispatch(&app.e, cmd, &a) };
+    f("file_mkdir", json!({"path": "Rascunhos"})).unwrap();
+    f("file_create", json!({"path": "nota.md"})).unwrap();
+    assert!(f("file_create", json!({"path": "nota.md"})).is_err());
+    f("file_base", json!({"path": "nota.md", "on": true})).unwrap();
+    f("file_move", json!({"from": "nota.md", "to": "Rascunhos/ideia.md"})).unwrap();
+    f("file_create", json!({"path": "outra.md"})).unwrap();
+    assert!(f("file_move", json!({"from": "outra.md", "to": "Rascunhos/ideia.md"})).is_err(), "não cobre o que existe");
+    assert!(f("file_move", json!({"from": "Rascunhos", "to": "Rascunhos/a"})).is_err());
+    assert!(f("file_move", json!({"from": "outra.md", "to": "../fora.md"})).is_err());
+    assert_eq!(open_p()["base_files"], json!(["Rascunhos/ideia.md"]));
+    f("file_delete", json!({"path": "Fichas/O Farol/lugar - Farol.md"})).unwrap();
+    assert!(f("file_delete", json!({"path": "Memória do projeto.md"})).is_err());
+    let d = open_p();
+    assert_eq!(d["records"].as_array().unwrap().len(), 2);
+    assert!(d["dirs"].as_array().unwrap().contains(&json!("Rascunhos")));
+    assert!(!root.join("Fichas/O Farol/lugar - Farol.md").exists());
+}
+
+/// Reinstalar o app: banco novo, a pasta de projetos continua lá.
+#[tokio::test(flavor = "multi_thread")]
+async fn projeto_volta_da_pasta_do_zip_e_da_mudanca_de_lugar() {
+    let (url, _) = worker(|n, _| match n {
+        0 => claude("", &[("write_file", json!({"path": "conto.md", "content": "Era terça."})), ("update_memory", json!({"where_stopped": "Falta o final"}))]),
+        _ => claude("Está em conto.md.", &[]),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let docs = dir.path().join("Documentos/Lumna");
+    let (pid, zip);
+    {
+        let app = open(&dir.path().join("a"));
+        app.setup(&url);
+        let p = app.call("project_create", json!({"name": "Contos"}));
+        pid = p["id"].clone();
+        let c = app.conversation(&p);
+        let w = app.send_work(&c, "faz um conto").await;
+        app.wait(&c, &w).await;
+        app.call("storage_use", json!({"dir": docs}));
+        assert!(docs.join("Contos/conto.md").exists() && docs.join("Contos/Memória do projeto.md").exists());
+        assert!(dir.path().join("a/projetos/Contos/conto.md").exists(), "a cópia antiga fica");
+        zip = app.call("project_export", json!({"id": pid}));
+    }
+    let check = |app: &App, pid: &Value| {
+        let d = app.call("project_open", json!({"id": pid}));
+        assert_eq!(d["memory"]["where_stopped"], "Falta o final");
+        let c = app.call("conversation_open", json!({"id": d["conversations"][0]["id"]}));
+        assert_eq!(c["messages"].as_array().unwrap().last().unwrap()["text"], "Está em conto.md.");
+        assert!(std::path::Path::new(d["folder"].as_str().unwrap()).join("conto.md").exists());
+    };
+    let app = open(&dir.path().join("b"));
+    app.call("storage_use", json!({"dir": docs}));
+    let list = app.call("boot", json!({}))["projects"].clone();
+    assert_eq!(list.as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).filter(|n| *n == "Contos").count(), 1, "{list}");
+    check(&app, &pid);
+    // Tirar da lista não pode trazer o projeto de volta na próxima abertura.
+    let copy = app.call("project_import", json!({"name": "Contos", "base64": zip}));
+    assert_ne!(copy["id"], pid);
+    check(&app, &copy["id"]);
+    app.call("project_delete", json!({"id": pid}));
+    drop(app);
+    let app = open(&dir.path().join("b"));
+    app.call("storage_use", json!({"dir": docs}));
+    assert!(!app.call("boot", json!({}))["projects"].to_string().contains(pid.as_str().unwrap()));
+}
+
+/// Quem atualiza por cima da primeira versão mantém o banco.
+#[tokio::test]
+async fn banco_da_primeira_versao_abre() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(open(dir.path()));
+    let c = rusqlite::Connection::open(dir.path().join("lumna.db")).unwrap();
+    let pid: String = c.query_row("SELECT id FROM projects", [], |r| r.get(0)).unwrap();
+    c.execute_batch(&format!(
+        "ALTER TABLE records DROP COLUMN story; PRAGMA user_version=1;
+         INSERT INTO records(id,project_id,kind,name,content) VALUES('r1','{pid}','lugar','Farol','Torre.');"
+    )).unwrap();
+    drop(c);
+    let r = open(dir.path()).call("project_open", json!({"id": pid}))["records"][0].clone();
+    assert_eq!((r["name"].as_str(), r["story"].as_str()), (Some("Farol"), Some("")));
 }

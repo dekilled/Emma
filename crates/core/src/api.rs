@@ -3,7 +3,7 @@
 use crate::db::new_id;
 use crate::engine::Start;
 use crate::model::*;
-use crate::{err, files, Engine, Error, Result};
+use crate::{err, files, mirror, Engine, Error, Result};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -45,10 +45,13 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
         }
         "project_open" => {
             let id = s(a, "id")?;
+            let sync_error = e.sync(id).err().map(|e| e.0);
             let (project, total, month) = db.spending(id)?;
             json!({
                 "conversations": db.conversations(id)?, "memory": db.memory(id)?, "items": db.memory_items(id)?,
                 "records": db.records(id)?, "base_files": db.base_files(id)?, "tasks": db.tasks(id, 50)?,
+                "sync_error": sync_error, "folder": db.project(id)?.folder,
+                "dirs": e.root(id).map(|r| files::dirs(&r)).unwrap_or_default(),
                 "files": e.root(id).and_then(|r| files::list(&r)).unwrap_or_default(),
                 "spending": {"project": project, "total": total, "month": month},
             })
@@ -83,7 +86,6 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
             conversation_id: s(a, "conversation_id")?,
             text: s(a, "text")?,
             profile_id: s(a, "profile_id")?,
-            parent_id: None,
         })?),
         "task_stop" => {
             e.stop(s(a, "id")?);
@@ -129,6 +131,49 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
         "file_write" => {
             json!(files::write_bytes(&e.root(s(a, "project_id")?)?, s(a, "path")?, s(a, "content")?.as_bytes())?)
         }
+        "file_mkdir" => json!(files::make_dir(&e.root(s(a, "project_id")?)?, s(a, "path")?)?),
+        "file_create" => {
+            let (root, path) = (e.root(s(a, "project_id")?)?, s(a, "path")?);
+            if files::resolve(&root, path)?.exists() {
+                return err(format!("Já existe \"{path}\"."));
+            }
+            json!(files::write_bytes(&root, path, b"")?)
+        }
+        "file_move" => {
+            let (pid, from, to) = (s(a, "project_id")?, s(a, "from")?, s(a, "to")?);
+            if from.eq_ignore_ascii_case(mirror::MEMORY_FILE) {
+                return err("O arquivo de memória fica sempre neste lugar, para a Emma encontrar.");
+            }
+            files::rename(&e.root(pid)?, from, to)?;
+            // O alfinete acompanha o arquivo, ou todos os arquivos de uma pasta movida.
+            for b in db.base_files(pid)? {
+                let rest = if b == from { Some("") } else { b.strip_prefix(&format!("{from}/")) };
+                if let Some(rest) = rest {
+                    let new = if rest.is_empty() { to.to_string() } else { format!("{to}/{rest}") };
+                    db.set_base_file(pid, &b, false)?;
+                    db.set_base_file(pid, &new, true)?;
+                }
+            }
+            Value::Null
+        }
+        "file_delete" => {
+            let (pid, path) = (s(a, "project_id")?, s(a, "path")?);
+            // Primeiro a pasta em dia com o banco, para não apagar a ficha errada.
+            e.sync(pid)?;
+            mirror::forget(db, pid, path)?;
+            files::trash(&e.root(pid)?, path)?;
+            Value::Null
+        }
+        "project_import" => {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(s(a, "base64")?)
+                .map_err(|_| Error("Arquivo inválido.".into()))?;
+            json!(e.import_project(s(a, "name")?, &bytes)?)
+        }
+        "storage_use" => {
+            e.use_dir(std::path::Path::new(s(a, "dir")?))?;
+            Value::Null
+        }
         "file_import" => {
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(s(a, "base64")?)
@@ -140,6 +185,7 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
             Value::Null
         }
         "project_export" => {
+            e.sync(s(a, "id")?)?;
             let z = files::export_zip(&e.root(s(a, "id")?)?)?;
             json!(base64::engine::general_purpose::STANDARD.encode(z))
         }

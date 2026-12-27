@@ -114,6 +114,9 @@ pub struct MemoryItem {
 pub struct Record {
     pub id: String,
     pub project_id: String,
+    /// História a que pertence. Vazio vale para o projeto inteiro.
+    #[serde(default)]
+    pub story: String,
     pub kind: String,
     pub name: String,
     pub content: String,

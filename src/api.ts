@@ -12,13 +12,13 @@ export type Conversation = { id: string; project_id: string; title: string; prof
 export type Message = { id: string; conversation_id: string; task_id: string | null; role: string; text: string };
 export type Status = "running" | "done" | "failed" | "stopped" | "interrupted" | "paused_budget";
 export type Task = {
-  id: string; conversation_id: string; project_id: string; request: string; status: Status;
+  id: string; conversation_id: string; project_id: string; parent_id: string | null; request: string; status: Status;
   error: string | null; warning: string | null; limit_usd: number; cost_usd: number; created_at: string;
 };
 export type Action = { id: string; task_id: string; tool: string; target: string; ok: boolean; detail: string };
 export type Memory = { work_instructions: string; status: string; where_stopped: string };
 export type MemoryItem = { id: string; project_id: string; text: string; done: boolean };
-export type Rec = { id: string; project_id: string; kind: string; name: string; content: string };
+export type Rec = { id: string; project_id: string; story: string; kind: string; name: string; content: string };
 export type FileInfo = { path: string; size: number };
 
 export type Boot = {
@@ -27,7 +27,7 @@ export type Boot = {
 };
 export type ProjectData = {
   conversations: Conversation[]; memory: Memory; items: MemoryItem[]; records: Rec[]; base_files: string[];
-  tasks: Task[]; files: FileInfo[]; spending: { project: number; total: number; month: number };
+  tasks: Task[]; files: FileInfo[]; dirs: string[]; folder: string; sync_error: string | null; spending: { project: number; total: number; month: number };
 };
 export type ConversationData = { messages: Message[]; tasks: Task[]; actions: Action[] };
 
@@ -42,10 +42,22 @@ export type LumnaEvent =
 export const call = <T = void>(cmd: string, args: object = {}) => invoke<T>("lumna", { cmd, args });
 export const onEvent = (f: (e: LumnaEvent) => void) => listen<LumnaEvent>("lumna", (e) => f(e.payload));
 
+type Bridge = { keepAlive(on: boolean): void; filesDir(): string; canAskFiles(): boolean; askFiles(): void };
+const bridge = () => (window as unknown as { LumnaAndroid?: Bridge }).LumnaAndroid;
+
+/** No Android, guarda os projetos em Documentos/Lumna assim que a pessoa permite. */
+export async function useDocuments() {
+  const dir = bridge()?.filesDir();
+  if (dir) await call("storage_use", { dir });
+  return !!dir;
+}
+/** Os projetos ainda estão escondidos na área interna do app e dá para pedir acesso. */
+export const filesHidden = () => !!bridge()?.canAskFiles() && !bridge()!.filesDir();
+export const askFiles = () => bridge()?.askFiles();
+
 /** No Android, uma notificação fixa mantém a tarefa viva com o app em segundo plano. */
 export function keepAlive(on: boolean) {
-  const w = window as unknown as { LumnaAndroid?: { keepAlive(on: boolean): void } };
-  w.LumnaAndroid?.keepAlive(on);
+  bridge()?.keepAlive(on);
 }
 
 export const isAndroid = /Android/.test(navigator.userAgent);
