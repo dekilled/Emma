@@ -78,7 +78,8 @@ public final class MainActivity extends Activity implements Engine.Listener {
             try {
                 String input=composer.getText().toString();
                 if((mode==2 || (mode==0 && engine.busy && engine.projectRun)) && imageData!=null) throw new IOException("Envie a imagem pelo Chat");
-                if(mode==2) engine.enqueue(input);
+                if(mode==1) engine.chat(input,imageData);
+                else if(mode==2) engine.enqueue(input);
                 else if(mode==0 && engine.busy && engine.projectRun) engine.coordinate(input);
                 else engine.send(input,imageData,mode==0);composer.setText("");imageData=null;attachment.setText("");tab=0;render();}
             catch(Exception e) {error(e);}
@@ -89,6 +90,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
     @Override protected void onDestroy() {
         if(engine!=null && engine.listener==this) engine.listener=null;
         if(pendingDialog!=null) pendingDialog.dismiss();
+        for(android.webkit.WebView browser:previews.values()){if(browser.getParent() instanceof ViewGroup)((ViewGroup)browser.getParent()).removeView(browser);browser.destroy();}previews.clear();
         if(tts!=null) {tts.stop();tts.shutdown();}super.onDestroy();
     }
     @Override public void changed() {runOnUiThread(()->{if(!isFinishing() && !isDestroyed()) render();});}
@@ -97,9 +99,11 @@ public final class MainActivity extends Activity implements Engine.Listener {
         status.setText(a.optString("name")+" · "+(a.optString("model").isEmpty()?"Configure um modelo":a.optString("model"))+" · "+(engine.busy?(engine.cancelled?"Cancelando…":"Em execução"):"Disponível"));
         send.setText(mode==2?"Enfileirar":"Enviar");
         composer.setHint(mode==2?"Adicionar pedido à fila…":mode==0 && engine.busy && engine.projectRun?"Converse com a coordenadora…":"Converse com a Emma…");
-        composer.setEnabled(mode==2 || !engine.busy || (mode==0 && engine.projectRun && !engine.coordinating));
-        send.setEnabled(composer.isEnabled());
+        composer.setEnabled(true);
+        send.setEnabled(mode==1?!engine.replying:mode==2 || !engine.busy || (engine.projectRun && !engine.coordinating));
         status.setText((mode==0?"Projetos":mode==1?"Chat":"Código")+" · "+status.getText());
+        visiblePreviews.clear();
+        previewIndex=0;
         feed.removeAllViews();
         try {
             if(tab==0) {
@@ -109,7 +113,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
                     for(int i=0;i<waiting.length();i++) feed.addView(text("Na fila · "+waiting.getJSONObject(i).getString("text"),14,MUTED));
                     if(!engine.busy && waiting.length()>0) feed.addView(button("Retomar fila",()->{try{engine.advance();}catch(Exception ex){error(ex);}}));
                 }
-                JSONArray transcript=engine.messages();
+                JSONArray transcript=mode==1?engine.chatHistory():engine.messages();
                 if(transcript.length()==0) {
                     card("Um espaço para criar", "Conversa, código, histórias e ações no mesmo chat.\n\n1. Configure endereço e modelo em Agentes.\n2. Escolha o nível de permissão.\n3. Diga o que quer construir.\n\nOllama/servidores compatíveis usam a URL terminada em /v1. Modelo local nesta versão significa servidor na rede, não inferência dentro do celular.",false);
                 }
@@ -122,6 +126,10 @@ public final class MainActivity extends Activity implements Engine.Listener {
 
                 }
                 if(mode==0){JSONArray discussion=engine.discussion(); for(int i=0;i<discussion.length();i++){JSONObject entry=discussion.getJSONObject(i);boolean user="user".equals(entry.optString("role"));messageCard(user?"Você · coordenação":"Emma · coordenadora",entry.optString("content"),user);} }
+                if(engine.replying || engine.coordinating || engine.busy){
+                    LinearLayout progress=row();progress.addView(new ProgressBar(this),dp(22),dp(22));
+                    progress.addView(text(engine.replying || engine.coordinating?"  Emma está respondendo…":engine.pending!=null?"  Aguardando sua decisão":"  Executora trabalhando…",14,ACCENT));feed.addView(progress);
+                }
                 if(!engine.busy) {
                     JSONArray log=engine.events();
                     for(int i=log.length()-1;i>=0;i--) {
@@ -142,6 +150,15 @@ public final class MainActivity extends Activity implements Engine.Listener {
                 for(int i=0;i<events.length();i++) card("Evento "+(i+1),events.getJSONObject(i).optString("text"),false);
             }
             if(tab!=1) scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
+            Iterator<Map.Entry<String,android.webkit.WebView>> iterator=previews.entrySet().iterator();
+            while(iterator.hasNext()){
+                Map.Entry<String,android.webkit.WebView> entry=iterator.next();
+                if(!visiblePreviews.contains(entry.getKey())){
+                    android.webkit.WebView old=entry.getValue();
+                    if(old.getParent() instanceof ViewGroup)((ViewGroup)old.getParent()).removeView(old);
+                    old.destroy();iterator.remove();
+                }
+            }
             showPending();
         } catch(Exception e) {feed.addView(text("Falha ao mostrar os dados: "+Engine.safeError(e),14,INK));}
     }
@@ -179,7 +196,17 @@ public final class MainActivity extends Activity implements Engine.Listener {
         new AlertDialog.Builder(this).setTitle("Status do projeto").setView(scrolled(body))
             .setPositiveButton("Voltar à conversa",null).show();
     }
-    private void preview(String html) {
+    private final Map<String,android.webkit.WebView> previews=new HashMap<>();
+    private final Set<String> visiblePreviews=new HashSet<>();
+    private int previewIndex;
+    private android.webkit.WebView preview(String html) {
+        String key=engine.project+"/"+mode+"/"+(previewIndex++)+"/"+html;
+        visiblePreviews.add(key);
+        android.webkit.WebView existing=previews.get(key);
+        if(existing!=null) {
+            if(existing.getParent() instanceof ViewGroup) ((ViewGroup)existing.getParent()).removeView(existing);
+            return existing;
+        }
         android.webkit.WebView browser=new android.webkit.WebView(this);
         browser.getSettings().setAllowFileAccess(false);
         browser.getSettings().setAllowContentAccess(false);
@@ -188,11 +215,9 @@ public final class MainActivity extends Activity implements Engine.Listener {
         browser.setWebViewClient(new android.webkit.WebViewClient(){
             @Override public boolean shouldOverrideUrlLoading(android.webkit.WebView view,android.webkit.WebResourceRequest request){return true;}
         });
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Protótipo").setView(browser)
-            .setPositiveButton("Fechar",null).create();
-        dialog.setOnDismissListener(ignored->{browser.stopLoading();browser.destroy();});
-        dialog.show();
+        previews.put(key,browser);
         browser.loadData(android.util.Base64.encodeToString(html.getBytes(StandardCharsets.UTF_8),android.util.Base64.NO_WRAP),"text/html","base64");
+        return browser;
     }
     private void agents() {
         if(engine.busy) {toast("Aguarde a execução para alterar agentes");return;}
@@ -282,6 +307,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
                 try(OutputStream stream=getContentResolver().openOutputStream(uri);ZipOutputStream zip=new ZipOutputStream(Objects.requireNonNull(stream))) {
                     for(String path:engine.workspace.files()) {zip.putNextEntry(new ZipEntry(path));java.nio.file.Files.copy(engine.workspace.resolve(path).toPath(),zip);zip.closeEntry();}
                     zip.putNextEntry(new ZipEntry("_conversa.json"));zip.write(engine.messages().toString(2).getBytes(StandardCharsets.UTF_8));zip.closeEntry();
+                    zip.putNextEntry(new ZipEntry("_chat.json"));zip.write(engine.chatHistory().toString(2).getBytes(StandardCharsets.UTF_8));zip.closeEntry();
                     zip.putNextEntry(new ZipEntry("_execucao.json"));zip.write(engine.events().toString(2).getBytes(StandardCharsets.UTF_8));zip.closeEntry();
                 }
                 toast("Projeto exportado com conversa e registro de execução");return;
@@ -306,7 +332,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
     }
     private void speak() {
         if(!ttsReady) {toast("Síntese de voz indisponível no aparelho");return;}
-        JSONArray messages=engine.messages();for(int i=messages.length()-1;i>=0;i--){JSONObject m=messages.optJSONObject(i);if(m!=null && "assistant".equals(m.optString("role"))){String value=visible(m.opt("content"));if(value.isEmpty()) continue;tts.speak(Engine.limit(value,TextToSpeech.getMaxSpeechInputLength()-30),TextToSpeech.QUEUE_FLUSH,null,"emma");return;}}
+        JSONArray messages=mode==1?engine.chatHistory():engine.messages();for(int i=messages.length()-1;i>=0;i--){JSONObject m=messages.optJSONObject(i);if(m!=null && "assistant".equals(m.optString("role"))){String value=visible(m.opt("content"));if(value.isEmpty()) continue;tts.speak(Engine.limit(value,TextToSpeech.getMaxSpeechInputLength()-30),TextToSpeech.QUEUE_FLUSH,null,"emma");return;}}
         toast("Nenhuma resposta para ler");
     }
     private void messageCard(String title,String source,boolean user) {
@@ -366,7 +392,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
             toast("Código copiado");
         }));
         panel.addView(header);
-        if(assistant && "html".equalsIgnoreCase(language)) panel.addView(button("Testar protótipo",()->preview(code)));
+        if(assistant && "html".equalsIgnoreCase(language)) panel.addView(preview(code),new LinearLayout.LayoutParams(-1,dp(320)));
         panel.addView(codeView(code,10));
         if(code.split("\\n",-1).length>10) panel.addView(button("Ver código completo",()->{
             new AlertDialog.Builder(this).setTitle(language.isEmpty()?"Código":language)

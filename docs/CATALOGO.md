@@ -49,3 +49,7 @@ Status abre em pop-up. Respostas contendo bloco HTML oferecem Testar protótipo 
 ## Chat 0.2.1
 
 As mensagens usam CommonMark e tabelas com Markwon. Blocos de código no corpo principal têm cópia integral, rolagem horizontal e leitura ampliada. Blocos HTML da assistente oferecem o protótipo junto ao código. O histórico guarda o Markdown original.
+
+## Chat 0.2.2
+
+Protótipos HTML interativos dentro da mensagem. Um indicador diferencia resposta da coordenadora, trabalho da executora e espera por aprovação. O Chat usa uma conversa persistida e uma chamada de delegação que envia tarefas ao executor serial com o mesmo perfil e permissões. Respostas finais chegam ao histórico da conversa. Pedidos novos ao modelo da coordenadora podem ocorrer durante a execução.

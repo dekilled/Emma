@@ -26,6 +26,55 @@ final class Engine {
     private JSONArray messages=new JSONArray(),events=new JSONArray(),custom=new JSONArray();
     int callsLeft,toolsLeft;
     private JSONArray queue=new JSONArray(), coordination=new JSONArray();
+    private JSONArray chat=new JSONArray();
+    volatile boolean replying;
+    private boolean chatJob;
+    synchronized JSONArray chatHistory() { return new JSONArrayCopy(chat).value; }
+
+    synchronized void chat(String text,String image) throws Exception {
+        if(text.trim().isEmpty() && image==null) return;
+        if(replying) throw new IOException("Emma está respondendo");
+        JSONObject profile=Store.obj(agent(activeAgent).toString());
+        Object content=image==null?text:new JSONArray()
+            .put(Store.j("type","text","text",text))
+            .put(Store.j("type","image_url","image_url",Store.j("url",image)));
+        chat.put(Store.j("role","user","content",content));
+        saveHistory();
+        JSONArray context=new JSONArray().put(Store.j("role","system","content",profile.optString("prompt")+
+            " Você é Emma, a coordenadora. Converse e escreva histórias diretamente. Para construir protótipos, criar ou modificar arquivos e executar tarefas, chame assign_task com instruções completas para a executora. Ela trabalha em paralelo e entrega o resultado neste chat. Evite repetir tarefas já encaminhadas. Estado da execução: "+(busy?"ocupada":"livre")));
+        for(int i=Math.max(0,chat.length()-30);i<chat.length();i++) context.put(chat.getJSONObject(i));
+        replying=true; changed();
+        coordinator.execute(()->{
+            try {
+                JSONArray tools=new JSONArray().put(schema("assign_task","Encaminha um trabalho à executora do projeto","task","Pedido completo com contexto e critérios de conclusão"));
+                JSONObject reply=Network.chat(profile,context,tools);
+                synchronized(this) {
+                    JSONArray calls=reply.optJSONArray("tool_calls");
+                    if(calls==null || calls.length()==0) {
+                        chat.put(Store.j("role","assistant","content",reply.getString("content")));
+                    } else {
+                        if(queue.length()+calls.length()>30) throw new IOException("Fila cheia");
+                        List<String> tasks=new ArrayList<>();
+                        for(int i=0;i<calls.length();i++){
+                            JSONObject function=calls.getJSONObject(i).getJSONObject("function");
+                            if(!"assign_task".equals(function.getString("name"))) throw new IOException("Ação desconhecida");
+                            String task=new JSONObject(function.getString("arguments")).getString("task").trim();
+                            if(task.isEmpty()) throw new IOException("Tarefa vazia");
+                            tasks.add(task);
+                        }
+                        for(String task:tasks) queue.put(Store.j("text",task,"agent",activeAgent,"chatJob",true,"image",image));
+                        String answer=reply.isNull("content")?"":reply.optString("content").trim();
+                        chat.put(Store.j("role","assistant","content",answer.isEmpty()?"Encaminhei o pedido à executora. Pode continuar falando comigo por aqui.":answer));
+                        saveHistory();
+                        if(!busy) advance();
+                    }
+                    saveHistory();
+                }
+            } catch(Exception ex) {
+                synchronized(this) {chat.put(Store.j("role","assistant","content","Falha no chat: "+safeError(ex)));try{saveHistory();}catch(IOException ignored){}}
+            } finally {replying=false;changed();}
+        });
+    }
     volatile boolean coordinating;
     volatile boolean projectRun;
     final ExecutorService coordinator=Executors.newSingleThreadExecutor();
@@ -43,7 +92,7 @@ final class Engine {
         JSONObject next=queue.getJSONObject(0);
         if(!activeAgent.equals(next.getString("agent"))) throw new IOException("Selecione o agente original para retomar a fila");
         queue.remove(0);
-        send(next.getString("text"),null);
+        send(next.getString("text"),next.isNull("image")?null:next.getString("image"),false,next.optBoolean("chatJob"));
     }
     synchronized void coordinate(String text) throws Exception {
         if(text.trim().isEmpty()) return;
@@ -98,7 +147,7 @@ final class Engine {
         return null;
     }
     synchronized void saveAgent(JSONObject a) throws Exception {
-        if(busy) throw new IOException("Aguarde o fim da execução");
+        if(busy || replying || coordinating) throw new IOException("Aguarde o fim da execução");
         JSONArray updated=new JSONArray(); boolean found=false;
         for(int i=0;i<agents.length();i++) {
             JSONObject old=agents.getJSONObject(i);
@@ -108,18 +157,19 @@ final class Engine {
         store.saveAgents(updated); agents=updated; activeAgent=a.getString("id"); saveState(); changed();
     }
     synchronized void selectAgent(String id) throws Exception {
-        if(busy || coordinating) throw new IOException("Aguarde a execução");
+        if(busy || coordinating || replying) throw new IOException("Aguarde a execução");
         if(agent(id)==null) throw new IOException("Agente inexistente");
         activeAgent=id; saveState(); changed();
     }
     synchronized void loadProject(String id) throws Exception {
-        if(busy) throw new IOException("Aguarde a execução");
+        if(busy || replying || coordinating) throw new IOException("Aguarde a execução");
         if(!id.matches("[a-zA-Z0-9-]{1,80}")) throw new IOException("Projeto inválido");
         project=id; workspace=new Workspace(new File(store.root,"projects/"+id+"/files"));
         JSONObject history=store.read("projects/"+id+"/history.json",Store.j("messages",new JSONArray(),"events",new JSONArray()));
         queue=history.optJSONArray("queue"); if(queue==null) queue=new JSONArray();
         coordination=history.optJSONArray("coordination"); if(coordination==null) coordination=new JSONArray();
-        messages=history.getJSONArray("messages"); events=history.getJSONArray("events");
+        messages=history.getJSONArray("messages"); chat=history.optJSONArray("chat");
+        if(chat==null){chat=new JSONArray(); for(int i=0;i<messages.length();i++){JSONObject msg=messages.getJSONObject(i);if(!"tool".equals(msg.optString("role")) && !msg.isNull("content")) chat.put(Store.j("role",msg.optString("role"),"content",msg.get("content")));}} events=history.getJSONArray("events");
         custom=store.read("projects/"+id+"/tools.json",Store.j("tools",new JSONArray())).getJSONArray("tools");
         if(history.optBoolean("running")) {
             // Complete dangling tool calls with interruption results; never replay a side effect.
@@ -152,7 +202,7 @@ final class Engine {
     }
     synchronized void saveState() throws IOException { store.save("state.json",Store.j("agent",activeAgent,"project",project)); }
     synchronized void saveHistory() throws IOException {
-        store.save("projects/"+project+"/history.json",Store.j("messages",messages,"events",events,"running",busy,"queue",queue,"coordination",coordination));
+        store.save("projects/"+project+"/history.json",Store.j("messages",messages,"events",events,"chat",chat,"running",busy,"queue",queue,"coordination",coordination));
     }
     synchronized void append(JSONArray transcript,JSONObject m) throws IOException {
         transcript.put(m); if(transcript==messages) saveHistory(); changed();
@@ -172,12 +222,14 @@ final class Engine {
         finally { pending=null; changed(); }
     }
     synchronized void send(String text,String image) throws Exception { send(text,image,false); }
-    synchronized void send(String text,String image,boolean projectMode) throws Exception {
+    synchronized void send(String text,String image,boolean projectMode) throws Exception { send(text,image,projectMode,false); }
+    private synchronized void send(String text,String image,boolean projectMode,boolean delegatedChat) throws Exception {
         if(busy) throw new IOException("Já existe uma execução em andamento");
         if(text.trim().isEmpty() && image==null) return;
         Object content=text;
         if(image!=null) content=new JSONArray().put(Store.j("type","text","text",text)).put(Store.j("type","image_url","image_url",Store.j("url",image)));
         append(messages,Store.j("role","user","content",content));
+        chatJob=delegatedChat;
         projectRun=projectMode;
         busy=true; cancelled=false; callsLeft=18; toolsLeft=36; saveHistory(); changed();
         JSONObject selected=Store.obj(agent(activeAgent).toString());
@@ -188,6 +240,12 @@ final class Engine {
             catch(Exception e) { try { event("Falha: "+safeError(e)); } catch(Exception ignored) { } }
             finally {
                 synchronized(Engine.this) {
+                    if(chatJob){
+                        String result=completed?messages.optJSONObject(messages.length()-1).optString("content"):
+                            (cancelled?"A tarefa foi interrompida.":"A executora encerrou sem resposta final. Consulte o status.");
+                        chat.put(Store.j("role","assistant","content",result));
+                        chatJob=false;
+                    }
                     busy=false; pending=null;
                     try { repairInterrupted(messages); event(cancelled?"Execução cancelada. Confira os resultados registrados.":"Execução encerrada."); saveHistory(); if(completed) advance(); }
                     catch(Exception ignored) { }

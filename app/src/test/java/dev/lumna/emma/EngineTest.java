@@ -171,6 +171,18 @@ public class EngineTest {
         finished();
         assertTrue(secondRequest.get().contains("Use tema escuro"));
     }
+    @Test public void chatAssignmentsReturnWorkerResultToChat() throws Exception {
+        firstReply.set(Store.j("role","assistant","content","Vou encaminhar.","tool_calls",new JSONArray().put(
+            Store.j("id","task1","type","function","function",Store.j("name","assign_task","arguments",Store.j("task","Construa o protótipo").toString())))));
+        engine.chat("Faça uma calculadora",null);
+        engine.coordinator.submit(()->{}).get(5,TimeUnit.SECONDS);
+        engine.worker.submit(()->{}).get(5,TimeUnit.SECONDS);
+        JSONArray history=engine.chatHistory();
+        assertEquals(3,history.length());
+        assertEquals("Vou encaminhar.",history.getJSONObject(1).getString("content"));
+        assertTrue(history.getJSONObject(2).getString("content").contains("validação"));
+        assertFalse(engine.replying);
+    }
     @Test public void schemaHidesRestrictedTools() throws Exception {
         String low=engine.schemas(0,0,new JSONArray()).toString();assertFalse(low.contains("write_file"));assertFalse(low.contains("terminal"));
         String high=engine.schemas(2,0,new JSONArray()).toString();assertTrue(high.contains("terminal"));assertTrue(high.contains("create_tool"));
