@@ -13,7 +13,20 @@ open_app() {
   adb forward tcp:9222 "localabstract:webview_devtools_remote_$pid"
 }
 python3 "$here/mock.py" & mock=$!
-trap 'adb logcat -d > logcat.txt; adb exec-out screencap -p > telas/android-final.png || true; kill $mock' EXIT
+finish() {
+  code=$?
+  set +e
+  adb logcat -d > logcat.txt
+  adb exec-out screencap -p > telas/android-final.png
+  if [ $code -ne 0 ]; then
+    echo "processo do app: $(adb shell pidof $pkg)"
+    adb shell cat /proc/net/unix | grep devtools
+    adb shell dumpsys activity activities | grep -E "ResumedActivity|mFocusedApp"
+    grep -iE "lumna|RustStd|panicked|AndroidRuntime|DEBUG  *:|chromium|tombstone" logcat.txt | cut -c1-400 | tail -150
+  fi
+  kill $mock
+}
+trap finish EXIT
 mkdir -p telas
 adb install -r "$1"
 adb shell pm grant $pkg android.permission.POST_NOTIFICATIONS || true
