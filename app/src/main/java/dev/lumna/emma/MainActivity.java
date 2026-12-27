@@ -31,9 +31,11 @@ public final class MainActivity extends Activity implements Engine.Listener {
     private Engine.Pending shownPending;
     private TextToSpeech tts;
     private boolean ttsReady;
+    private io.noties.markwon.Markwon markdown;
     private int tab=0,mode=1;
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        markdown=io.noties.markwon.Markwon.builder(this).usePlugin(io.noties.markwon.ext.tables.TablePlugin.create(this)).build();
         try { engine=Engine.get(this); }
         catch(Exception e) { new AlertDialog.Builder(this).setMessage("Não foi possível abrir os dados locais: "+Engine.safeError(e)).setPositiveButton("Fechar",(d,w)->finish()).setCancelable(false).show();return; }
         tts=new TextToSpeech(this,result->{ ttsReady=result==TextToSpeech.SUCCESS; if(ttsReady) tts.setLanguage(new Locale("pt","BR")); });
@@ -116,16 +118,10 @@ public final class MainActivity extends Activity implements Engine.Listener {
                     if(role.equals("tool")) continue;
                     String content=visible(m.opt("content"));
                     if(content.trim().isEmpty()) continue;
-                    card(role.equals("user")?"Você":"Emma",content,role.equals("user"));
-                    if("assistant".equals(role)){
-                        java.util.regex.Matcher block=java.util.regex.Pattern.compile("(?is)```html\\s*\\n(.*?)```").matcher(content);
-                        if(block.find()){
-                            String html=block.group(1);
-                            feed.addView(button("Testar protótipo",()->preview(html)));
-                        }
-                    }
+                    messageCard(role.equals("user")?"Você":a.optString("name","Emma"),content,role.equals("user"));
+
                 }
-                if(mode==0){JSONArray discussion=engine.discussion(); for(int i=0;i<discussion.length();i++){JSONObject entry=discussion.getJSONObject(i);boolean user="user".equals(entry.optString("role"));card(user?"Você · coordenação":"Emma · coordenadora",entry.optString("content"),user);} }
+                if(mode==0){JSONArray discussion=engine.discussion(); for(int i=0;i<discussion.length();i++){JSONObject entry=discussion.getJSONObject(i);boolean user="user".equals(entry.optString("role"));messageCard(user?"Você · coordenação":"Emma · coordenadora",entry.optString("content"),user);} }
                 if(!engine.busy) {
                     JSONArray log=engine.events();
                     for(int i=log.length()-1;i>=0;i--) {
@@ -312,6 +308,71 @@ public final class MainActivity extends Activity implements Engine.Listener {
         if(!ttsReady) {toast("Síntese de voz indisponível no aparelho");return;}
         JSONArray messages=engine.messages();for(int i=messages.length()-1;i>=0;i--){JSONObject m=messages.optJSONObject(i);if(m!=null && "assistant".equals(m.optString("role"))){String value=visible(m.opt("content"));if(value.isEmpty()) continue;tts.speak(Engine.limit(value,TextToSpeech.getMaxSpeechInputLength()-30),TextToSpeech.QUEUE_FLUSH,null,"emma");return;}}
         toast("Nenhuma resposta para ler");
+    }
+    private void messageCard(String title,String source,boolean user) {
+        LinearLayout box=column();
+        box.setPadding(dp(14),dp(9),dp(14),dp(12));
+        if(user) box.setBackground(shape(0xff302944));
+        box.addView(text(title,12,user?MUTED:ACCENT));
+        org.commonmark.node.Node document=markdown.parse(source);
+        org.commonmark.node.Document prose=new org.commonmark.node.Document();
+        for(org.commonmark.node.Node node=document.getFirstChild();node!=null;) {
+            org.commonmark.node.Node next=node.getNext();
+            if(node instanceof org.commonmark.node.FencedCodeBlock || node instanceof org.commonmark.node.IndentedCodeBlock) {
+                addProse(box,prose);
+                prose=new org.commonmark.node.Document();
+                String language="",code;
+                if(node instanceof org.commonmark.node.FencedCodeBlock) {
+                    org.commonmark.node.FencedCodeBlock fence=(org.commonmark.node.FencedCodeBlock)node;
+                    language=fence.getInfo().trim().split("\\s+",2)[0];
+                    code=fence.getLiteral();
+                } else code=((org.commonmark.node.IndentedCodeBlock)node).getLiteral();
+                addCode(box,language,code,!user);
+            } else prose.appendChild(node);
+            node=next;
+        }
+        addProse(box,prose);
+        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);
+        params.topMargin=dp(8);
+        if(user) params.leftMargin=dp(32);
+        feed.addView(box,params);
+    }
+    private void addProse(LinearLayout box,org.commonmark.node.Document prose) {
+        if(prose.getFirstChild()==null) return;
+        TextView value=text("",16,INK);
+        value.setTextIsSelectable(true);
+        value.setLineSpacing(dp(3),1);
+        markdown.setParsedMarkdown(value,markdown.render(prose));
+        box.addView(value);
+    }
+    private HorizontalScrollView codeView(String source,int lines) {
+        TextView value=text(source,14,INK);
+        value.setTypeface(Typeface.MONOSPACE);
+        value.setTextIsSelectable(true);
+        value.setMaxLines(lines);
+        value.setPadding(dp(10),dp(6),dp(10),dp(8));
+        HorizontalScrollView horizontal=new HorizontalScrollView(this);
+        horizontal.addView(value);
+        return horizontal;
+    }
+    private void addCode(LinearLayout box,String language,String code,boolean assistant) {
+        LinearLayout panel=column();
+        panel.setBackground(shape(CARD));
+        LinearLayout header=row();
+        header.addView(text(language.isEmpty()?"Código":language,13,ACCENT),new LinearLayout.LayoutParams(0,-2,1));
+        header.addView(button("Copiar",()->{
+            android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+            clipboard.setPrimaryClip(ClipData.newPlainText("Código",code));
+            toast("Código copiado");
+        }));
+        panel.addView(header);
+        if(assistant && "html".equalsIgnoreCase(language)) panel.addView(button("Testar protótipo",()->preview(code)));
+        panel.addView(codeView(code,10));
+        if(code.split("\\n",-1).length>10) panel.addView(button("Ver código completo",()->{
+            new AlertDialog.Builder(this).setTitle(language.isEmpty()?"Código":language)
+                .setView(scrolled(codeView(code,Integer.MAX_VALUE))).setPositiveButton("Fechar",null).show();
+        }));
+        box.addView(panel);
     }
     private void card(String title,String content,boolean user) {
         LinearLayout box=column();box.setBackground(shape(user?0xff302944:CARD));box.setPadding(dp(16),dp(12),dp(16),dp(14));

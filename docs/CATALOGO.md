@@ -45,3 +45,7 @@ Validação local da base 0.1.0: 18 testes passaram, lint sem erros e APK de dep
 O seletor acima do compositor abre Projetos, Chat e Código. Durante uma tarefa, Projetos envia mensagens à coordenadora em uma segunda conexão ao modelo. O executor consulta as orientações recentes na próxima chamada. Código mantém pedidos em ordem por projeto e pausa após interrupções. O histórico e os pedidos pendentes sobrevivem à reabertura do app. A execução depende do processo Android ativo.
 
 Status abre em pop-up. Respostas contendo bloco HTML oferecem Testar protótipo em um visualizador local com JavaScript, rede e arquivos do aparelho bloqueados e sem ponte nativa.
+
+## Chat 0.2.1
+
+As mensagens usam CommonMark e tabelas com Markwon. Blocos de código no corpo principal têm cópia integral, rolagem horizontal e leitura ampliada. Blocos HTML da assistente oferecem o protótipo junto ao código. O histórico guarda o Markdown original.
