@@ -7,6 +7,7 @@ pub mod db;
 pub mod engine;
 pub mod files;
 pub mod gate;
+pub mod keys;
 pub mod mirror;
 pub mod model;
 pub mod preview;

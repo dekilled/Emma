@@ -257,12 +257,29 @@ impl Engine {
     }
 
     fn add(&self, task: &Task, profile: &Profile, project: &Project, root: &Path) -> Result<()> {
-        let built = context::build(&self.db, task, root)?;
+        let mut built = context::build(&self.db, task, root)?;
+        for m in &mut built.messages {
+            if let Msg::User { blocks, .. } = m {
+                for b in blocks {
+                    *b = self.hide_keys(std::mem::take(b))?;
+                }
+            }
+        }
         self.db.add_task(task, &context::system(profile, project, task.parent_id.is_none()))?;
         for m in &built.messages {
             self.db.add_step(&task.id, m)?;
         }
         Ok(())
+    }
+
+    /// Uma chave cadastrada nunca vai para o modelo, mesmo escrita num arquivo ou colada na conversa.
+    fn hide_keys(&self, mut text: String) -> Result<String> {
+        for p in self.db.providers()? {
+            if let Some(k) = self.secrets.get(&p.id)?.filter(|k| k.len() >= 12 && text.contains(k.as_str())) {
+                text = text.replace(&k, "[chave de API escondida pelo app]");
+            }
+        }
+        Ok(text)
     }
 
     /// Abre um trabalho em segundo plano a partir de uma mensagem da conversa.
@@ -592,7 +609,7 @@ impl Engine {
                         if ok && tools::changes_something(&call.name) {
                             self.sink.emit(Event::Memory { project_id: task.project_id.clone() });
                         }
-                        results.push(CallResult { id: call.id.clone(), content, is_error: !ok });
+                        results.push(CallResult { id: call.id.clone(), content: self.hide_keys(content)?, is_error: !ok });
                     }
                     let spoke = results.iter().all(|r| !r.is_error)
                         && reply.calls.iter().any(|c| matches!(c.name.as_str(), "start_work" | "adjust_work"))

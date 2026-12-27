@@ -3,7 +3,7 @@
 use crate::db::new_id;
 use crate::engine::Start;
 use crate::model::*;
-use crate::{err, files, mirror, preview, Engine, Error, Result};
+use crate::{err, files, keys, mirror, preview, Engine, Error, Result};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -220,6 +220,8 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
             db.save_provider(&p)?;
             json!(p)
         }
+        "providers_import" => keys::import(e, s(a, "text")?)?,
+        "providers_template" => json!(keys::TEMPLATE),
         "model_save" => {
             let mut m: Model = de(&a["model"])?;
             m.name = m.name.trim().into();

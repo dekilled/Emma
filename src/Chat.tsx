@@ -4,6 +4,7 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Action, Boot, call, Conversation, ConversationData, filesHidden, isAndroid, Task, usd } from "./api";
 import type { Live } from "./App";
+import { ImportProvider } from "./Settings";
 import { ShowFolder } from "./Files";
 
 const TOOLS: Record<string, string> = {
@@ -201,7 +202,7 @@ export default function Chat({ boot, conv, data, live, onSend, onResume, onStop,
                   <div className="chips">{IDEAS.map((i) => <button key={i} onClick={() => { setText(i); area.current?.focus(); }}>{i}</button>)}</div>
                 </>
               ) : (
-                <><p>Falta a chave de API para eu acordar.</p><button className="primary" onClick={onSettings}>Cadastrar chave</button></>
+                <><p>Falta a chave de API para eu acordar.</p><button className="primary" onClick={onSettings}>Cadastrar chave</button><ImportProvider reload={reload} /></>
               )}
               {filesHidden() && <ShowFolder />}
             </div>

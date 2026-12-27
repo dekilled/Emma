@@ -1,5 +1,5 @@
 """Passos do teste de tela no Linux, por WebDriver. Chamado por linux.sh."""
-import base64, json, os, sys, time, urllib.error, urllib.request
+import base64, json, os, subprocess, sys, time, urllib.error, urllib.request
 D='http://127.0.0.1:4444'
 def rq(m,p,b=None):
     r=urllib.request.Request(D+p,method=m,data=None if b is None else json.dumps(b).encode(),headers={'content-type':'application/json'})
@@ -28,7 +28,19 @@ if sys.argv[1] == 'criar':
     wait('document.body.innerText.includes("Falta a chave")'); shot('01-inicio')
     btn('Cadastrar chave'); wait('document.querySelector(".sheet")')
     i=xp('//span[text()="Endereço da API"]/following-sibling::input'); clear(i); typ(i,'http://127.0.0.1:8099')
-    typ(el('input[type=password]'),'sk-gui-teste'); btn('Salvar provedor'); wait('document.body.innerText.includes("Salvo")||document.querySelector(".form-error")'); shot('02-config')
+    btn('Salvar provedor'); wait('document.body.innerText.includes("Salvo")')
+    # Importa pela janela de arquivos de verdade. O endereço vem no arquivo por causa do modelo simulado.
+    arq=os.path.join(os.environ['HOME'],'provedor.md')
+    open(arq,'w').write('- Nome: Minha Anthropic\n- Provedor: Anthropic\n- Endereço: http://127.0.0.1:8099\n- Chave de API: sk-gui-teste\n')
+    js('document.querySelector(".sheet .inline").scrollIntoView({block:"center"})'); click(el('.sheet .inline button')); time.sleep(2)
+    # Sem gerenciador de janelas, a janela de arquivos não ganha o teclado sozinha.
+    ids=subprocess.run(['xdotool','search','--onlyvisible','--name','.'],capture_output=True,text=True).stdout.split()
+    nomes={i:subprocess.run(['xdotool','getwindowname',i],capture_output=True,text=True).stdout.strip() for i in ids}
+    subprocess.run(['xdotool','windowfocus','--sync',next(i for i,n in nomes.items() if n and n!='Lumna')],check=True)
+    for a in (['type','--delay','30',arq],['key','Return']): subprocess.run(['xdotool',*a],check=True); time.sleep(1)
+    wait('document.querySelector(".sheet .form-ok")?.innerText.includes("Minha Anthropic: importado")'); os.remove(arq); print('importar provedor: ok')
+    assert js('return document.querySelectorAll(".sheet .block input")[0].value')=='Minha Anthropic', 'o cartão não atualizou'
+    shot('02-config')
     print('config:',js('return document.querySelector(".sheet .form-error")?.innerText ?? "ok"'), '|', js('return document.querySelector(".sheet section p").innerText'))
     click(el('.sheet header button')); time.sleep(.5)
     click(el('[aria-label="Novo projeto"]')); wait('document.querySelector(".sheet input")')

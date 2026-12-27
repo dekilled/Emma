@@ -3,7 +3,7 @@
 
 use crate::db::Db;
 use crate::model::*;
-use crate::{files, Result};
+use crate::{files, keys, Result};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -150,6 +150,9 @@ fn split_base(db: &Db, project_id: &str, root: &Path) -> Result<(Vec<(String, St
     let (mut fit, mut over, mut used) = (vec![], BTreeSet::new(), 0);
     for p in db.base_files(project_id)? {
         let Ok(text) = files::read_text(root, &p) else { continue };
+        if keys::holds_key(&text) {
+            continue;
+        }
         used += text.len();
         if used <= BASE_CHARS {
             fit.push((p, text));

@@ -2,7 +2,7 @@
 
 use crate::db::{new_id, Db};
 use crate::model::*;
-use crate::{err, files, mirror, Result};
+use crate::{err, files, keys, mirror, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -160,6 +160,10 @@ pub fn run(env: &mut Env, call: &Call) -> Result<Outcome> {
             }
             let i: In = parse(&call.input)?;
             let text = files::read_text(env.root, &i.path)?;
+            if keys::holds_key(&text) {
+                env.unread_base.remove(&norm(&i.path));
+                return err("Este arquivo guarda chaves de API, então o app não mostra o conteúdo. Avise que ele deve ficar fora da pasta do projeto.");
+            }
             let total = text.chars().count();
             let part: String = text.chars().skip(i.offset).take(READ_CHARS).collect();
             let end = i.offset + part.chars().count();

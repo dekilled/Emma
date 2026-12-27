@@ -1,6 +1,6 @@
-import { open } from "@tauri-apps/plugin-dialog";
-import { readFile } from "@tauri-apps/plugin-fs";
-import { FileUp, Plus } from "lucide-react";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import { readFile, writeFile } from "@tauri-apps/plugin-fs";
+import { FileDown, FileUp, Plus } from "lucide-react";
 import { FormEvent, useState } from "react";
 import { Boot, call, isAndroid, Model, Profile, Project, Provider } from "./api";
 import { pickedName, toB64 } from "./Files";
@@ -26,14 +26,60 @@ function useSave(reload: () => Promise<void>) {
   return { run, note };
 }
 
+/** Lê um .md ou .xml com nome, provedor e chave. O conteúdo vai direto para o núcleo e não fica na tela. */
+export function ImportProvider({ reload }: { reload: () => Promise<void> }) {
+  const [state, setState] = useState<{ error?: string; ok?: string }>({});
+  async function importar() {
+    try {
+      // No Android o seletor pode esconder .md e .xml conforme o app que criou o arquivo, então mostra todos.
+      const f = await open(isAndroid ? {} : { filters: [{ name: "Provedores", extensions: ["md", "xml", "txt"] }] });
+      if (!f) return;
+      const text = new TextDecoder().decode(await readFile(f));
+      const done = await call<{ name: string; has_model: boolean }[]>("providers_import", { text });
+      const bare = done.filter((d) => !d.has_model).map((d) => d.name);
+      setState({
+        ok: `${done.map((d) => d.name).join(", ")}: importado, com a chave guardada neste aparelho.`
+          + (bare.length ? ` Falta cadastrar um modelo em ${bare.join(", ")}.` : "")
+          + " O arquivo ainda tem a chave escrita, então guarde ou apague.",
+      });
+      await reload();
+    } catch (e) {
+      setState({ error: String(e) });
+    }
+  }
+  async function modelo() {
+    try {
+      const to = await save({ defaultPath: "provedor.md", filters: [{ name: "Markdown", extensions: ["md"] }] });
+      if (!to) return;
+      await writeFile(to, new TextEncoder().encode(await call<string>("providers_template")));
+      setState({ ok: "Modelo salvo. Preencha com a sua chave e importe aqui." });
+    } catch (e) {
+      setState({ error: String(e) });
+    }
+  }
+  return (
+    <div className="stack">
+      <div className="inline wrap">
+        <button type="button" onClick={importar}><FileUp /> Importar provedor</button>
+        <button type="button" className="quiet" onClick={modelo}><FileDown /> Salvar arquivo modelo</button>
+      </div>
+      {state.error && <p className="form-error" role="alert">{state.error}</p>}
+      {state.ok && <p className="form-ok" role="status">{state.ok}</p>}
+    </div>
+  );
+}
+
 export function Settings({ boot, reload, onClose, onAsk }: { boot: Boot; reload: () => Promise<void>; onClose: () => void; onAsk: Ask }) {
   const [adding, setAdding] = useState(false);
+  const [round, setRound] = useState(0);
   return (
     <Sheet title="Configurações" onClose={onClose}>
       <section>
         <h2>Provedores e chaves</h2>
         <p className={boot.vault.persistent ? "dim" : "note warn"}>{boot.vault.text}</p>
-        {boot.providers.map((p) => <ProviderCard key={p.id} p={p} boot={boot} reload={reload} onAsk={onAsk} />)}
+        <p className="dim">Importe de um arquivo .md ou .xml com nome, provedor e chave, ou preencha abaixo.</p>
+        <ImportProvider reload={async () => { await reload(); setRound((n) => n + 1); }} />
+        {boot.providers.map((p) => <ProviderCard key={p.id + round} p={p} boot={boot} reload={reload} onAsk={onAsk} />)}
         {adding ? (
           <ProviderCard p={{ id: "", name: "", kind: "openai", base_url: "https://" }} boot={boot} reload={async () => { await reload(); setAdding(false); }} onAsk={onAsk} />
         ) : (

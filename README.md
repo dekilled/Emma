@@ -22,6 +22,29 @@ O app confere cada resposta contra o registro das ferramentas. Se ela diz que gr
 
 A conferência de frases é por palavras em português e pode errar para os dois lados. O registro de ações embaixo de cada resposta vem do app, não do modelo.
 
+## Importar provedor
+
+Em Configurações, "Importar provedor" lê um arquivo `.md` ou `.xml`, e "Salvar arquivo modelo" cria um para preencher:
+
+```md
+- Nome: Minha Anthropic
+- Provedor: Anthropic
+- Chave de API: COLE_SUA_CHAVE_AQUI
+```
+
+```xml
+<provedores>
+  <provedor>
+    <nome>Minha Venice</nome>
+    <servico>Venice</servico>
+    <chave>COLE_SUA_CHAVE_AQUI</chave>
+    <modelo>nome-do-modelo; 0,20; 0,90</modelo>
+  </provedor>
+</provedores>
+```
+
+A chave vai para o cofre do sistema. O app não copia o arquivo, e esconde do modelo tanto arquivos de provedor quanto chaves cadastradas que apareçam em outro texto.
+
 ## Limites conhecidos
 
 - No Android não há terminal nem execução de código. Os projetos ficam em `Documentos/Lumna` depois que o acesso aos arquivos é liberado, e voltam inteiros se o app for reinstalado. Sem liberar, ficam na área do app e somem com ele. A chave de API sempre precisa ser digitada de novo.

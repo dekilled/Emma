@@ -738,3 +738,64 @@ async fn limite_antigo_de_fabrica_vira_dois_dolares() {
     // Depois da troca, 0,50 é escolha da pessoa e fica.
     assert_eq!(limit(Some("0.5"), 3), 0.5);
 }
+
+/// Importar usa o provedor de fábrica, repete sem duplicar, e a chave não chega ao modelo nem ao disco.
+#[tokio::test]
+async fn importa_provedor_e_esconde_a_chave() {
+    const KEY: &str = "sk-ant-segredo-0123456789";
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    let md = |k: &str| format!("- Nome: Minha Anthropic\n- Provedor: Anthropic\n- Chave de API: {k}\n");
+    for k in ["sk-ant-velha-0123456789", KEY] {
+        assert_eq!(app.call("providers_import", json!({"text": md(k)}))[0]["has_model"], true);
+    }
+    let boot = app.call("boot", json!({}));
+    let ps = boot["providers"].as_array().unwrap();
+    assert_eq!((ps.len(), ps[0]["name"].as_str(), ps[0]["has_key"].as_bool()), (1, Some("Minha Anthropic"), Some(true)));
+    assert!(!boot.to_string().contains(KEY));
+    // Um erro no segundo não deixa o primeiro pela metade.
+    let bad = format!("Provedor: Venice\nChave: {KEY}\nProvedor: Zebra\nChave: {KEY}");
+    assert!(dispatch(&app.e, "providers_import", &json!({"text": bad})).is_err());
+    assert_eq!(app.call("boot", json!({}))["providers"].as_array().unwrap().len(), 1);
+    // Outra conta no mesmo serviço entra ao lado, com os mesmos modelos.
+    app.call("providers_import", json!({"text": "Nome: Trabalho\nProvedor: Anthropic\nChave: sk-ant-outra-0123456789"}));
+    let boot = app.call("boot", json!({}));
+    assert_eq!((boot["providers"].as_array().unwrap().len(), boot["models"].as_array().unwrap().len()), (2, 6));
+    assert_eq!(app.e.secrets.get(ps[0]["id"].as_str().unwrap()).unwrap().as_deref(), Some(KEY));
+    drop(app);
+    for f in std::fs::read_dir(dir.path()).unwrap().flatten().filter(|f| f.path().is_file()) {
+        assert!(!String::from_utf8_lossy(&std::fs::read(f.path()).unwrap()).contains("segredo"), "{:?}", f.path());
+    }
+}
+
+/// Arquivo de provedor na pasta do projeto, alfinetado, lido, ou chave colada no chat: nada disso chega ao modelo.
+#[tokio::test(flavor = "multi_thread")]
+async fn chave_escrita_nao_chega_ao_modelo() {
+    const KEY: &str = "sk-ant-segredo-0123456789";
+    let (url, bodies) = server(|_, body| {
+        if last_user(body).contains("tool_result") {
+            return claude("Li.", &[]);
+        }
+        claude("", &[("read_file", json!({"path": "provedor.md"})), ("read_file", json!({"path": "solto.txt"}))])
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup(&url);
+    let p = app.call("project_create", json!({"name": "P"}));
+    let write = |path: &str, text: String| app.call("file_write", json!({"project_id": p["id"], "path": path, "content": text}));
+    // A do arquivo de provedor nem foi cadastrada ainda; a solta é a que está no cofre.
+    write("provedor.md", "Provedor: Venice\nChave: vn-naocadastrada-0123456789".into());
+    write("solto.txt", format!("anotei aqui {KEY} e pronto"));
+    for f in ["provedor.md", "solto.txt"] {
+        app.call("file_base", json!({"project_id": p["id"], "path": f, "on": true}));
+    }
+    let boot = app.call("boot", json!({}));
+    app.e.secrets.set(boot["providers"][0]["id"].as_str().unwrap(), KEY).unwrap();
+    let c = app.conversation(&p);
+    let t = app.send(&c, &format!("minha chave é {KEY}, lê os arquivos"));
+    assert_eq!(app.wait(&c, &t).await["status"], "done");
+    let sent = json!(*bodies.lock().unwrap()).to_string();
+    assert!(sent.contains("anotei aqui [chave de API escondida pelo app] e pronto"), "{sent}");
+    assert!(!sent.contains("segredo") && !sent.contains("naocadastrada"));
+}
