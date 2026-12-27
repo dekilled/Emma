@@ -29,9 +29,11 @@ finish() {
     adb shell kill -3 $pid; sleep 5
     echo "=== pilhas"
     adb shell 'cat /data/anr/$(ls -t /data/anr | head -1)' > telas/pilhas.txt
-    awk -v RS= '/^"(main|RenderThread|hwuiTask|binder|Chrome|tokio|Thread-|WebView|CrGpu|CrRenderer|JavaBridge)/' telas/pilhas.txt | cut -c1-220 | head -330
+    # Só o caminho de cada linha: quem está no meio de algo e quem está à toa.
+    grep -E '^"|^  (at|native:|- waiting|- locked)' telas/pilhas.txt | sed -E 's/ pc [0-9a-f]+ +[^ ]*\// /; s/ \(BuildId.*//' | cut -c1-170 |
+      awk '/^"/{n=0} {if (n++ < 26) print}' | grep -vE 'libart|binder:' | head -900
     echo "=== fim das pilhas"
-    grep -E "ANR in|Not responding|Displayed app.lumna" logcat.txt | tail -20
+    grep -E "ANR in|relaunch|Not responding|Displayed app.lumna" logcat.txt | tail -20
     grep -iE "lumna|RustStd|panicked|AndroidRuntime|DEBUG  *:|chromium|tombstone" logcat.txt | grep -vE "AppsFilter|SystemServerTiming|ActivityManagerTiming|AppWidgetServiceImpl" | cut -c1-400 | tail -150
   fi
   kill $mock
@@ -57,10 +59,23 @@ adb shell appops set $pkg MANAGE_EXTERNAL_STORAGE allow
 open_app
 SHOTS=telas/reinstalado node "$here/cdp.mjs" reinstalado android:$pkg http://10.0.2.2:8099
 # Travar só de vez em quando também é travar: abre a frio várias vezes.
-for n in $(seq 10); do
+for n in $(seq 12); do
+  # As duas travadas vistas foram com o app recém-instalado, então metade começa sem dados.
   adb shell am force-stop $pkg
+  if [ $((n % 2)) = 0 ]; then
+    adb shell pm clear $pkg
+    adb shell appops set $pkg MANAGE_EXTERNAL_STORAGE allow
+  fi
   open_app
   SHOTS=telas/repetido node "$here/cdp.mjs" reinstalado android:$pkg http://10.0.2.2:8099
   echo "abertura $n: ok"
 done
+# Mudar fonte e zoom com o app aberto não pode recriar a tela.
+adb logcat -c
+adb shell settings put system font_scale 1.3
+sleep 3
+adb shell wm density 200
+sleep 3
+SHOTS=telas/fonte node "$here/cdp.mjs" reinstalado android:$pkg http://10.0.2.2:8099
+if adb logcat -d | grep "relaunch.*$pkg"; then echo "o Android recriou a tela"; exit 1; fi
 echo "Android: tudo certo"

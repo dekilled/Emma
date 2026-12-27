@@ -17,8 +17,10 @@
         android:label="@string/app_name"
         android:theme="@style/Theme.lumna"
         android:usesCleartextTraffic="${usesCleartextTraffic}">
+        <!-- Todas as mudanças, para o Android nunca recriar a tela com o app aberto: a recriação deixava o Lumna
+             preso em "Abrindo". Acontece ao mudar fonte ou zoom, e logo depois de instalar (assetsPaths). -->
         <activity
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
+            android:configChanges="assetsPaths|colorMode|density|fontScale|fontWeightAdjustment|grammaticalGender|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
             android:launchMode="singleTask"
             android:label="@string/main_activity_title"
             android:name=".MainActivity"

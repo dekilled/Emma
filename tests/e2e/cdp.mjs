@@ -118,6 +118,13 @@ try {
     page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r("desenhando")))),
     new Promise((r) => setTimeout(() => r("sem quadros novos"), 3000)),
   ]).catch(String);
+  // A ponte com o núcleo ainda responde? Separa tela parada de núcleo parado.
+  const ask = (cmd) => page.evaluate((cmd) => Promise.race([
+    window.__TAURI_INTERNALS__.invoke("lumna", { cmd, args: {} }).then(() => "respondeu", (e) => "erro " + e),
+    new Promise((r) => setTimeout(() => r("sem resposta"), 5000)),
+  ]), cmd).catch(String);
+  console.log("núcleo:", await ask("boot"), "| pedidos:", await page.evaluate(() => performance.getEntriesByType("resource").slice(-8)
+    .map((r) => r.name.split("/").slice(2).join("/") + " " + Math.round(r.startTime) + "+" + Math.round(r.duration)).join(", ")).catch(String));
   console.log("tela:", await page.evaluate(() => document.visibilityState).catch(String), frames);
   await shot("falha-" + step);
   console.log(await page.locator("body").innerText().catch(() => ""));
