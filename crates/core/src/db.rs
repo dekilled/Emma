@@ -98,7 +98,7 @@ impl Db {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "FULL")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version > 2 {
+        if version > 3 {
             return err("Este banco foi criado por uma versão mais nova do Lumna. Atualize o app.");
         }
         if version == 0 {
@@ -123,6 +123,13 @@ impl Db {
             let tx = conn.transaction()?;
             tx.execute_batch(SCHEMA_V2)?;
             tx.pragma_update(None, "user_version", 2)?;
+            tx.commit()?;
+        }
+        if version < 3 {
+            // O limite de fábrica era 0,50 e passou a 2. Sai só o valor antigo: outro valor foi escolha da pessoa.
+            let tx = conn.transaction()?;
+            tx.execute("DELETE FROM meta WHERE key='task_limit_usd' AND value='0.5'", [])?;
+            tx.pragma_update(None, "user_version", 3)?;
             tx.commit()?;
         }
         let device = conn.query_row("SELECT value FROM meta WHERE key='device_id'", [], |r| r.get(0))?;
@@ -215,7 +222,7 @@ impl Db {
         Ok(())
     }
     pub fn task_limit(&self) -> f64 {
-        self.setting("task_limit_usd").ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0.5)
+        self.setting("task_limit_usd").ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(2.0)
     }
     pub fn idle_secs(&self) -> u64 {
         self.setting("idle_secs").ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(90)

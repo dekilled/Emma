@@ -8,12 +8,12 @@ Agente pessoal que roda dentro do app, no Android, no Windows e no Linux. Só o 
 - Ela responde na hora. Criar e mudar arquivos vira um trabalho em segundo plano, com cartão próprio no chat, e a conversa segue livre. Dá para mandar recado para um trabalho que está rodando. O aviso de pronto entra no fim da conversa.
 - Projetos com pasta, instruções, conversas, memória e fichas próprias. As fichas são separadas por história.
 - A pasta do projeto é um espelho: `Memória do projeto.md` e `Fichas/<história>/` são arquivos comuns, e o que for editado neles por fora entra no app.
-- Prévia em tela cheia de apps feitos em HTML, CSS e JavaScript, isolada do Lumna, com os erros na tela e um botão para pedir a correção.
+- Prévia em tela cheia de apps feitos em HTML, CSS e JavaScript, isolada do Lumna, com os erros na tela e um botão para pedir a correção. Abre pelo topo ou pelo botão na própria resposta, que também abre os textos gravados.
 - Explorador de arquivos no app: criar, renomear, mover, excluir (com cópia em `.lumna/lixeira`), fixar e abrir com o markdown formatado.
 - Perfis Chat, História e Código. Mudam a personalidade, o modelo e o esforço. Todos usam as mesmas ferramentas, então nenhum pede para trocar de modo.
 - Memória do projeto (status, feito, pendente, onde paramos, instruções de trabalho), lida em toda tarefa e atualizada pela IA.
 - Leitura e escrita de arquivos só dentro da pasta do projeto. A versão anterior de cada arquivo fica em `.lumna/historico`.
-- Gasto por tarefa (a resposta e cada trabalho têm o próprio limite), projeto e mês. Perto do limite, a tarefa pausa e pergunta.
+- Gasto por tarefa (a resposta e cada trabalho têm o próprio limite), projeto e mês. A tarefa pausa no limite (US$ 2 de fábrica), que se troca ali na conversa ou nas configurações.
 - Tempo máximo sem resposta, erro real na tela e retomada do último passo salvo.
 
 ### Quando a IA diz que fez e não fez

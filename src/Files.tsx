@@ -1,7 +1,7 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile } from "@tauri-apps/plugin-fs";
 import { ArrowLeft, Download, EllipsisVertical, File, FilePlus, FileUp, Folder, FolderPlus, Pin } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { askFiles, call, filesHidden, Project, ProjectData } from "./api";
@@ -59,6 +59,23 @@ function Viewer({ file, onSave, onClose }: { file: Opened; onSave: (text: string
       )}
       {leaving && <Confirm text="Sair sem salvar o que você mudou neste arquivo?" yes="Sair sem salvar" onNo={() => setLeaving(false)} onYes={onClose} />}
     </div>
+  );
+}
+
+/** Abre um arquivo a partir da conversa, na mesma tela de leitura do explorador. */
+export function OpenFile({ project, path, reload, onError, onClose }: { project: Project; path: string; reload: () => Promise<void>; onError: (e: unknown) => void; onClose: () => void }) {
+  const [file, setFile] = useState<Opened>();
+  const ref = useRef({ onClose, onError });
+  ref.current = { onClose, onError };
+  useEffect(() => {
+    call<string>("file_read", { project_id: project.id, path })
+      .then((text) => setFile({ path, text, saved: text }))
+      .catch((e) => { ref.current.onError(e); ref.current.onClose(); });
+  }, [project.id, path]);
+  if (!file) return null;
+  return (
+    <Viewer key={path} file={file} onClose={onClose}
+      onSave={(text) => call("file_write", { project_id: project.id, path, content: text }).then(reload).then(() => setFile({ ...file, saved: text })).catch(onError)} />
   );
 }
 

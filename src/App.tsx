@@ -2,6 +2,7 @@ import { FolderPlus, Menu, MessageSquarePlus, PanelRight, Play, Settings as Gear
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Action, Boot, call, Conversation, filesHidden, ConversationData, keepAlive, onEvent, useDocuments, Project, ProjectData, Task, usd } from "./api";
 import Chat from "./Chat";
+import { OpenFile } from "./Files";
 import Panel from "./Panel";
 import Preview from "./Preview";
 import { ProjectForm, Settings } from "./Settings";
@@ -21,6 +22,7 @@ export default function App() {
   const [editing, setEditing] = useState<Project>();
   const [ask, setAsk] = useState<{ text: string; yes: string; run: () => void }>();
   const [preview, setPreview] = useState("");
+  const [reading, setReading] = useState("");
   const [error, setError] = useState("");
   const ids = useRef<{ project?: string; conv?: string }>({});
   ids.current = { project: project?.id, conv: conv?.id };
@@ -197,7 +199,7 @@ export default function App() {
       <aside className="side">
         <div className="brand">
           <span className="moon" aria-hidden />
-          Lumna
+          <span className="name">Lumna</span>
           <button className="icon only-small" aria-label="Fechar menu" onClick={() => setView(null)}><X /></button>
         </div>
         <div className="side-head">
@@ -225,7 +227,7 @@ export default function App() {
               {data?.conversations.map((c) => (
                 <div key={c.id} className="row-wrap">
                   <button className="row" aria-current={c.id === conv?.id} onClick={() => openConv(c)}>
-                    {Object.values(running).some((t) => t.conversation_id === c.id) && <span className="pulse" aria-label="Trabalhando" />}
+                    {Object.values(running).some((t) => t.conversation_id === c.id) && <span className="phases" role="img" aria-label="Trabalhando" />}
                     {c.title || "Nova conversa"}
                   </button>
                   <button className="icon quiet" aria-label={`Tirar conversa ${c.title}`} onClick={() => removeConv(c)}><Trash2 /></button>
@@ -258,7 +260,8 @@ export default function App() {
         )}
         {project ? (
           <Chat key={conv?.id ?? "new"} boot={boot} conv={conv} data={chat} live={live} onSend={send} onResume={(t, x) => resume(t, x).catch(fail)}
-            onStop={(t) => call("task_stop", { id: t.id }).catch(fail)} onSettings={() => setView("settings")} />
+            onStop={(t) => call("task_stop", { id: t.id }).catch(fail)} onSettings={() => setView("settings")}
+            files={data?.files.map((f) => f.path) ?? []} onOpen={(p) => (/\.html?$/i.test(p) ? setPreview(p) : setReading(p))} reload={() => loadBoot().then(() => {})} />
         ) : (
           <div className="empty"><p>Crie um projeto para começar.</p><button className="primary" onClick={() => setView("project")}>Novo projeto</button></div>
         )}
@@ -272,6 +275,9 @@ export default function App() {
       {view === "project" && (
         <ProjectForm project={editing} onClose={() => setView(null)} onDelete={editing && (() => removeProject(editing))}
           onSaved={async (p) => { await loadBoot(); setView(null); if (editing) setProject(p); else await openProject(p); }} />
+      )}
+      {reading && project && (
+        <OpenFile project={project} path={reading} reload={() => loadProject(project.id).then(() => {})} onError={fail} onClose={() => setReading("")} />
       )}
       {preview && project && (
         <Preview project={project} path={preview} onClose={() => setPreview("")} onFix={(t) => send(t, conv?.profile_id ?? boot.profiles[0].id)} />

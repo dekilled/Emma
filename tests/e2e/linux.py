@@ -39,6 +39,8 @@ if sys.argv[1] == 'criar':
     typ(el('.box textarea'),'tá aí?'); click(el('.send'))
     wait('document.body.innerText.includes("Tô aqui sim")&&!document.body.innerText.includes("O próximo é a chegada")',4); print('conversa durante o trabalho: ok')
     wait('document.body.innerText.includes("O próximo é a chegada ao farol")&&!document.querySelector(".working")'); time.sleep(.5); shot('03-chat')
+    btn('Ler 01.md'); wait('document.querySelector(".viewer h1")?.innerText=="Capítulo 1"'); click(el('.viewer header button')); wait('!document.querySelector(".viewer")'); print('ler pela bolha: ok')
+    click(el('.spent')); i=el('.limit input'); clear(i); typ(i,'0,75'); btn('Salvar'); wait('!document.querySelector(".limit")'); click(el('.spent')); wait('document.querySelector(".limit input").value=="0,75"'); btn('Cancelar'); print('limite na conversa: ok')
     click(el('[aria-label="Memória e arquivos"]')); wait('document.querySelector(".panel textarea")?.value.includes("Lívia vai ao farol")'); shot('04-memoria')
     tab=lambda t: click(xp(f'//button[@role="tab"][.="{t}"]'))
     tab('Fichas'); wait('[...document.querySelectorAll(".chips button")].some(b=>b.innerText=="O Farol"&&b.ariaChecked=="true")&&document.querySelector(".card b").innerText=="Lívia"'); shot('05-fichas')
@@ -52,13 +54,14 @@ if sys.argv[1] == 'criar':
     print(js('return document.querySelector(".work").innerText')); end()
 else:
     wait('document.querySelector(".title strong")?.innerText=="O Farol"&&document.body.innerText.includes("O próximo é a chegada")')
-    click(el('[aria-label="Nova conversa"]')); wait('document.querySelector(".hello")')
+    click(el('[aria-label="Nova conversa"]')); wait('document.querySelector(".hello")'); shot('08-ola')
     assert js('return !document.body.innerText.includes("Falta a chave")'), 'a chave sumiu ao reabrir'
     typ(el('.box textarea'),'onde paramos?'); click(el('.send'))
     wait('document.body.innerText.includes("Agora a Lívia vai ao farol")'); print('ONDE PARAMOS: ok')
     typ(el('.box textarea'),'faz devagar'); click(el('.send')); wait('document.querySelector(".work .working")'); shot('09-trabalhando')
     js('document.querySelector(".work .working button").click()'); wait('document.body.innerText.includes("Continuar de onde parou")'); print('parar: ok')
-    typ(el('.box textarea'),'faz um app contador'); click(el('.send')); wait('document.querySelector(".use")')
+    typ(el('.box textarea'),'faz um app contador'); click(el('.send')); wait('document.querySelector(".results .primary")'); shot('12-bolha')
+    btn('Abrir o app'); wait('document.querySelector(".preview iframe")'); click(el('[aria-label="Fechar prévia"]')); wait('!document.querySelector(".preview")'); print('abrir pela bolha: ok')
     def use(want,tap):
         js('document.querySelector(".use").click()'); wait('document.querySelector(".preview iframe")')
         rq('POST',S+'/frame',{'id':{'element-6066-11e4-a52e-4f735466cecf':el('.preview iframe')}})

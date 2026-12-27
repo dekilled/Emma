@@ -717,3 +717,24 @@ async fn banco_da_primeira_versao_abre() {
     let r = open(dir.path()).call("project_open", json!({"id": pid}))["records"][0].clone();
     assert_eq!((r["name"].as_str(), r["story"].as_str()), (Some("Farol"), Some("")));
 }
+
+/// O limite de fábrica subiu para US$ 2, inclusive para quem já tinha salvo o antigo sem mexer nele.
+#[tokio::test]
+async fn limite_antigo_de_fabrica_vira_dois_dolares() {
+    let limit = |saved: Option<&str>, version: i64| {
+        let dir = tempfile::tempdir().unwrap();
+        drop(open(dir.path()));
+        let c = rusqlite::Connection::open(dir.path().join("lumna.db")).unwrap();
+        c.pragma_update(None, "user_version", version).unwrap();
+        if let Some(v) = saved {
+            c.execute("INSERT INTO meta VALUES('task_limit_usd',?1)", [v]).unwrap();
+        }
+        drop(c);
+        open(dir.path()).call("boot", json!({}))["task_limit_usd"].as_f64().unwrap()
+    };
+    assert_eq!(limit(None, 2), 2.0);
+    assert_eq!(limit(Some("0.5"), 2), 2.0);
+    assert_eq!(limit(Some("0.8"), 2), 0.8);
+    // Depois da troca, 0,50 é escolha da pessoa e fica.
+    assert_eq!(limit(Some("0.5"), 3), 0.5);
+}

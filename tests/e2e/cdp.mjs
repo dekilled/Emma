@@ -91,7 +91,7 @@ try {
     await shot("onde-paramos");
     await send("faz um app contador");
     const use = async (want) => {
-      await page.getByRole("button", { name: "Abrir app" }).click();
+      await page.getByRole("button", { name: "Abrir app", exact: true }).click();
       const f = page.frameLocator(".preview iframe");
       await f.locator("#b", { hasText: want }).click();
       if (!(await f.locator("body").evaluate(() => { try { return !parent.document; } catch { return true; } }))) throw new Error("a prévia alcança o app");
@@ -104,6 +104,7 @@ try {
       if (leak) throw new Error("a prévia comanda o app");
       await page.waitForTimeout(500);
     };
+    await page.getByRole("button", { name: "Abrir o app" }).waitFor();
     await use("0");
     await shot("previa");
     await page.getByLabel("Fechar prévia").click();

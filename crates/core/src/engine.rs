@@ -474,7 +474,7 @@ impl Engine {
                 Some(n) => n,
                 None => {
                     return Ok(End::Budget(format!(
-                        "Cheguei perto do limite desta tarefa: US$ {spent:.4} de US$ {limit:.2}. O que já foi feito está salvo. Quer que eu continue?"
+                        "Pausei em US$ {spent:.2} para não passar de US$ {limit:.2}. O que já foi feito está salvo."
                     )))
                 }
             };
