@@ -58,6 +58,17 @@ else:
     wait('document.body.innerText.includes("Agora a Lívia vai ao farol")'); print('ONDE PARAMOS: ok')
     typ(el('.box textarea'),'faz devagar'); click(el('.send')); wait('document.querySelector(".work .working")'); shot('09-trabalhando')
     js('document.querySelector(".work .working button").click()'); wait('document.body.innerText.includes("Continuar de onde parou")'); print('parar: ok')
+    typ(el('.box textarea'),'faz um app contador'); click(el('.send')); wait('document.querySelector(".use")')
+    def use(want,tap):
+        js('document.querySelector(".use").click()'); wait('document.querySelector(".preview iframe")')
+        rq('POST',S+'/frame',{'id':{'element-6066-11e4-a52e-4f735466cecf':el('.preview iframe')}})
+        wait(f'document.getElementById("b")?.textContent=="{want}"')
+        if tap: click(el('#b'))
+        assert js('try { parent.document; return false } catch { return true }'), 'a prévia alcança o app'
+        time.sleep(.5); rq('POST',S+'/frame',{'id':None})
+    use('0',True); shot('12-previa'); click(el('[aria-label="Fechar prévia"]')); wait('!document.querySelector(".preview")')
+    use('1',True); wait('document.querySelector(".preview-errors")?.innerText.includes("quebrou")'); shot('13-previa-erro')
+    click(el('[aria-label="Fechar prévia"]')); wait('!document.querySelector(".preview")'); print('prévia: ok')
     rq('POST',S+'/window/rect',{'width':400,'height':820}); time.sleep(1); shot('10-celular')
     click(el('[aria-label="Abrir menu"]')); time.sleep(.5); shot('11-menu')
     js('history.back()'); time.sleep(.5); assert js('return document.querySelector(".app").dataset.view==""'), 'voltar não fechou o menu'; end()

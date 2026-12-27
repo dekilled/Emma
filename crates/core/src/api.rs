@@ -3,7 +3,7 @@
 use crate::db::new_id;
 use crate::engine::Start;
 use crate::model::*;
-use crate::{err, files, mirror, Engine, Error, Result};
+use crate::{err, files, mirror, preview, Engine, Error, Result};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -130,6 +130,15 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
         "file_read" => json!(files::read_text(&e.root(s(a, "project_id")?)?, s(a, "path")?)?),
         "file_write" => {
             json!(files::write_bytes(&e.root(s(a, "project_id")?)?, s(a, "path")?, s(a, "content")?.as_bytes())?)
+        }
+        "preview_open" => {
+            let (site, name) = preview::open(&e.root(s(a, "project_id")?)?, s(a, "path")?)?;
+            *e.site.lock().unwrap() = Some(site);
+            json!(name)
+        }
+        "preview_save" => {
+            preview::save(&e.root(s(a, "project_id")?)?, &a["data"])?;
+            Value::Null
         }
         "file_mkdir" => json!(files::make_dir(&e.root(s(a, "project_id")?)?, s(a, "path")?)?),
         "file_create" => {

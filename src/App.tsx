@@ -1,8 +1,9 @@
-import { FolderPlus, Menu, MessageSquarePlus, PanelRight, Settings as Gear, Trash2, X } from "lucide-react";
+import { FolderPlus, Menu, MessageSquarePlus, PanelRight, Play, Settings as Gear, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Action, Boot, call, Conversation, filesHidden, ConversationData, keepAlive, onEvent, useDocuments, Project, ProjectData, Task, usd } from "./api";
 import Chat from "./Chat";
 import Panel from "./Panel";
+import Preview from "./Preview";
 import { ProjectForm, Settings } from "./Settings";
 import { Confirm, useBack } from "./ui";
 
@@ -19,6 +20,7 @@ export default function App() {
   const [view, setView] = useState<"menu" | "panel" | "settings" | "project" | null>(null);
   const [editing, setEditing] = useState<Project>();
   const [ask, setAsk] = useState<{ text: string; yes: string; run: () => void }>();
+  const [preview, setPreview] = useState("");
   const [error, setError] = useState("");
   const ids = useRef<{ project?: string; conv?: string }>({});
   ids.current = { project: project?.id, conv: conv?.id };
@@ -185,6 +187,9 @@ export default function App() {
     });
   }
 
+  // O app do projeto é o index.html mais perto da raiz.
+  const site = data?.files.map((f) => f.path).filter((p) => /(^|\/)index\.html$/i.test(p)).sort((a, b) => a.split("/").length - b.split("/").length)[0];
+
   if (!boot) return <div className="splash">{error || "Abrindo o Lumna"}</div>;
 
   return (
@@ -242,6 +247,7 @@ export default function App() {
             <strong>{project?.name ?? "Lumna"}</strong>
             <small>{busy > 0 ? (busy === 1 ? "1 tarefa rodando" : `${busy} tarefas rodando`) : conv?.title || "Nova conversa"}</small>
           </button>
+          {site && <button className="use" onClick={() => setPreview(site)}><Play /> Abrir app</button>}
           <button className="icon" aria-label="Memória e arquivos" title="Memória e arquivos" onClick={() => setView(view === "panel" ? null : "panel")}><PanelRight /></button>
         </header>
         {error && (
@@ -259,13 +265,16 @@ export default function App() {
       </main>
 
       {view === "panel" && project && data && (
-        <Panel key={project.id} projects={boot.projects} onProject={(p) => openProject(p, null, true).catch(fail)} project={project} data={data} reload={() => loadProject(project.id).then(() => {})} onError={fail} onClose={() => setView(null)} onAsk={setAsk} />
+        <Panel key={project.id} onPreview={setPreview} projects={boot.projects} onProject={(p) => openProject(p, null, true).catch(fail)} project={project} data={data} reload={() => loadProject(project.id).then(() => {})} onError={fail} onClose={() => setView(null)} onAsk={setAsk} />
       )}
       {view && <div className="scrim" onClick={() => setView(null)} />}
       {view === "settings" && <Settings boot={boot} reload={() => loadBoot().then(() => {})} onClose={() => setView(null)} onAsk={setAsk} />}
       {view === "project" && (
         <ProjectForm project={editing} onClose={() => setView(null)} onDelete={editing && (() => removeProject(editing))}
           onSaved={async (p) => { await loadBoot(); setView(null); if (editing) setProject(p); else await openProject(p); }} />
+      )}
+      {preview && project && (
+        <Preview project={project} path={preview} onClose={() => setPreview("")} onFix={(t) => send(t, conv?.profile_id ?? boot.profiles[0].id)} />
       )}
       {ask && <Confirm text={ask.text} yes={ask.yes} onNo={() => setAsk(undefined)} onYes={async () => { const r = ask.run; setAsk(undefined); try { await r(); } catch (e) { fail(e); } }} />}
     </div>

@@ -48,6 +48,8 @@ pub struct Engine {
     /// Recados para trabalhos rodando. Sem entrada, o trabalho já não aceita recado.
     notes: Mutex<HashMap<String, Vec<String>>>,
     mirror: Mutex<()>,
+    /// App web aberto na prévia.
+    pub site: Mutex<Option<crate::preview::Site>>,
     rt: tokio::runtime::Handle,
 }
 
@@ -89,6 +91,7 @@ impl Engine {
             locks: Default::default(),
             notes: Default::default(),
             mirror: Default::default(),
+            site: Default::default(),
             rt,
         };
         e.adopt(&projects_dir)?;

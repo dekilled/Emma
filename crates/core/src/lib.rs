@@ -9,6 +9,7 @@ pub mod files;
 pub mod gate;
 pub mod mirror;
 pub mod model;
+pub mod preview;
 pub mod provider;
 pub mod secrets;
 pub mod tools;

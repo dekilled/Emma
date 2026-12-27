@@ -1,6 +1,6 @@
 mod vault;
 
-use lumna_core::{api, Engine, Event, EventSink};
+use lumna_core::{api, preview, Engine, Event, EventSink};
 use serde_json::Value;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -36,6 +36,24 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
+        .register_asynchronous_uri_scheme_protocol("previa", |ctx, req, out| {
+            let app = ctx.app_handle().clone();
+            let path = req.uri().path().to_string();
+            tauri::async_runtime::spawn_blocking(move || {
+                let site = app.try_state::<Arc<Engine>>().and_then(|e| e.site.lock().unwrap().clone());
+                let page = preview::serve(site.as_ref(), &path);
+                let res = tauri::http::Response::builder()
+                    .status(page.status)
+                    .header("content-type", page.mime)
+                    .header("cache-control", "no-store")
+                    // A prévia tem origem nula; sem isto os módulos dela mesma não carregam.
+                    .header("access-control-allow-origin", "*")
+                    .body(page.body);
+                if let Ok(res) = res {
+                    out.respond(res);
+                }
+            });
+        })
         .setup(|app| {
             let data = app.path().app_data_dir()?;
             // No Android a pasta do app é a única sempre liberada; no PC os projetos ficam à vista.

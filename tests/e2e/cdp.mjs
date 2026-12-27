@@ -89,6 +89,27 @@ try {
     await send("onde paramos?");
     await page.getByText("Agora a Lívia vai ao farol").waitFor();
     await shot("onde-paramos");
+    await send("faz um app contador");
+    const use = async (want) => {
+      await page.getByRole("button", { name: "Abrir app" }).click();
+      const f = page.frameLocator(".preview iframe");
+      await f.locator("#b", { hasText: want }).click();
+      if (!(await f.locator("body").evaluate(() => { try { return !parent.document; } catch { return true; } }))) throw new Error("a prévia alcança o app");
+      // No Windows e no Android a ponte do Tauri pode existir na moldura; ela não pode obedecer.
+      const leak = await f.locator("body").evaluate(async () => {
+        const call = window.__TAURI_INTERNALS__?.invoke;
+        if (!call) return "";
+        return Promise.race([call("lumna", { cmd: "boot", args: {} }).then(() => "respondeu", () => ""), new Promise((r) => setTimeout(() => r(""), 3000))]);
+      });
+      if (leak) throw new Error("a prévia comanda o app");
+      await page.waitForTimeout(500);
+    };
+    await use("0");
+    await shot("previa");
+    await page.getByLabel("Fechar prévia").click();
+    await use("1");
+    await page.locator(".preview-errors", { hasText: "quebrou" }).waitFor();
+    await page.getByLabel("Fechar prévia").click();
   }
   console.log(step, "ok");
 } catch (e) {

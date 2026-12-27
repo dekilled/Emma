@@ -8,6 +8,7 @@ Agente pessoal que roda dentro do app, no Android, no Windows e no Linux. Só o 
 - Ela responde na hora. Criar e mudar arquivos vira um trabalho em segundo plano, com cartão próprio no chat, e a conversa segue livre. Dá para mandar recado para um trabalho que está rodando. O aviso de pronto entra no fim da conversa.
 - Projetos com pasta, instruções, conversas, memória e fichas próprias. As fichas são separadas por história.
 - A pasta do projeto é um espelho: `Memória do projeto.md` e `Fichas/<história>/` são arquivos comuns, e o que for editado neles por fora entra no app.
+- Prévia em tela cheia de apps feitos em HTML, CSS e JavaScript, isolada do Lumna, com os erros na tela e um botão para pedir a correção.
 - Explorador de arquivos no app: criar, renomear, mover, excluir (com cópia em `.lumna/lixeira`), fixar e abrir com o markdown formatado.
 - Perfis Chat, História e Código. Mudam a personalidade, o modelo e o esforço. Todos usam as mesmas ferramentas, então nenhum pede para trocar de modo.
 - Memória do projeto (status, feito, pendente, onde paramos, instruções de trabalho), lida em toda tarefa e atualizada pela IA.
@@ -26,6 +27,7 @@ A conferência de frases é por palavras em português e pode errar para os dois
 - No Android não há terminal nem execução de código. Os projetos ficam em `Documentos/Lumna` depois que o acesso aos arquivos é liberado, e voltam inteiros se o app for reinstalado. Sem liberar, ficam na área do app e somem com ele. A chave de API sempre precisa ser digitada de novo.
 - No Linux, sem GNOME Keyring ou KWallet, a chave de API vale só até fechar o app.
 - O gasto é calculado pelos preços cadastrados. Quando o provedor não informa o consumo, ou a resposta cai no meio, o app estima.
+- A prévia só roda o que funciona no navegador. Servidor em Node, Python e afins não roda. O `localStorage` do app da prévia fica em `.lumna/previa.json`; IndexedDB e cookies não funcionam ali.
 - Se a mesma ficha mudar no app e no arquivo ao mesmo tempo, vale o arquivo. Apagar uma ficha por fora não a exclui; pelo app, sim.
 - Voz, imagem e sincronização ainda não existem. O motor já roda tarefas em paralelo e o banco já registra um diário de mudanças.
 

@@ -5,7 +5,7 @@ import Files from "./Files";
 import { Field } from "./ui";
 
 type Ask = (a: { text: string; yes: string; run: () => void }) => void;
-type Props = { projects: Project[]; onProject: (p: Project) => void; project: Project; data: ProjectData; reload: () => Promise<void>; onError: (e: unknown) => void; onClose: () => void; onAsk: Ask };
+type Props = { onPreview: (path: string) => void; projects: Project[]; onProject: (p: Project) => void; project: Project; data: ProjectData; reload: () => Promise<void>; onError: (e: unknown) => void; onClose: () => void; onAsk: Ask };
 
 const STATUS = { running: "Rodando", done: "Pronta", failed: "Falhou", stopped: "Parada", interrupted: "Interrompida", paused_budget: "Pausada no limite" };
 const TABS = ["Memória", "Fichas", "Arquivos", "Tarefas"] as const;

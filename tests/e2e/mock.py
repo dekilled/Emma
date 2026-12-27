@@ -18,6 +18,8 @@ class H(BaseHTTPRequestHandler):
         elif 'onde paramos' in last.split('</contexto_do_app>')[-1]:
             ok='Lívia vai ao farol' in last and 'capitulos/01.md' in last
             text='Paramos no fim do **capítulo 1**, salvo em `capitulos/01.md`. Agora a Lívia vai ao farol.' if ok else 'Não achei registro.'
+        elif front and 'faz um app' in ask: tools=[('start_work',dict(say='Um contador saindo!',title='Criar o app contador',brief='contador'))]
+        elif 'Criar o app contador' in ask: tools=[('write_file',dict(path='contador/index.html',content='<!doctype html><html><head><title>Contador</title><script type="module" src="/js/app.js"></script></head><body><button id="b">0</button></body></html>')),('write_file',dict(path='contador/js/app.js',content='const b=document.getElementById("b");b.textContent=localStorage.getItem("n")??"0";b.onclick=()=>{localStorage.n=Number(b.textContent)+1;b.textContent=localStorage.n;if(b.textContent=="2")quebrou()};')),('update_memory',dict(status='Contador criado'))]
         elif front and ('manda ver' in ask or 'devagar' in ask): tools=[('start_work',dict(say='Bora! Já comecei, pode ir falando comigo.',title='Escrever devagar' if 'devagar' in ask else 'Escrever o capítulo 1',brief=('devagar' if 'devagar' in ask else 'Capítulo 1 completo')))]
         elif front: text='Tô aqui sim, e o capítulo segue andando.'
         elif 'devagar' in ask: time.sleep(20)

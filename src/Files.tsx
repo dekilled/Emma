@@ -7,7 +7,7 @@ import remarkGfm from "remark-gfm";
 import { askFiles, call, filesHidden, Project, ProjectData } from "./api";
 import { Confirm, Prompt, useBack } from "./ui";
 
-type Props = { project: Project; data: ProjectData; reload: () => Promise<void>; onError: (e: unknown) => void };
+type Props = { onPreview: (path: string) => void; project: Project; data: ProjectData; reload: () => Promise<void>; onError: (e: unknown) => void };
 type Opened = { path: string; text: string; saved: string };
 type Dialog = { title: string; value: string; options?: string[]; yes: string; run: (v: string) => Promise<unknown> };
 
@@ -62,7 +62,7 @@ function Viewer({ file, onSave, onClose }: { file: Opened; onSave: (text: string
   );
 }
 
-export default function Files({ project, data, reload, onError }: Props) {
+export default function Files({ project, data, reload, onError, onPreview }: Props) {
   const [at, setAt] = useState("");
   const [file, setFile] = useState<Opened>();
   const [menu, setMenu] = useState("");
@@ -96,6 +96,7 @@ export default function Files({ project, data, reload, onError }: Props) {
               <Pin /> {data.base_files.includes(path) ? "Desafixar" : "Fixar"}
             </button>
           )}
+          {/\.html?$/i.test(path) && !isDir && <button onClick={() => { setMenu(""); show(path); }}>Ver código</button>}
           <button onClick={() => { setMenu(""); setAsk({ title: "Novo nome", value: base(path), yes: "Renomear", run: (v) => api("file_move", { from: path, to: join(parent(path), v) }) }); }}>Renomear</button>
           <button onClick={() => {
             setMenu("");
@@ -132,7 +133,7 @@ export default function Files({ project, data, reload, onError }: Props) {
         ))}
         {files.map((f) => (
           <li key={f.path} className="file">
-            <button className="row" onClick={() => show(f.path)}>
+            <button className="row" onClick={() => (/\.html?$/i.test(f.path) ? onPreview(f.path) : show(f.path))}>
               <File /> <span>{base(f.path)}</span>
               {data.base_files.includes(f.path) && <Pin className="pinned" aria-label="Fixado" />}
               <small>{size(f.size)}</small>
