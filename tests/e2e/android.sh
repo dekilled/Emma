@@ -33,7 +33,7 @@ finish() {
     grep -E '^"|^  (at|native:|- waiting|- locked)' telas/pilhas.txt | sed -E 's/ pc [0-9a-f]+ +[^ ]*\// /; s/ \(BuildId.*//' | cut -c1-170 |
       awk '/^"/{n=0} {if (n++ < 26) print}' | grep -vE 'libart|binder:' | head -900
     echo "=== fim das pilhas"
-    grep -E "ANR in|relaunch|Not responding|Displayed app.lumna" logcat.txt | tail -20
+    grep -E "ANR in|relaunch|Killing .*:$pkg/|has died|Not responding|Displayed app.lumna" logcat.txt | tail -20
     grep -iE "lumna|RustStd|panicked|AndroidRuntime|DEBUG  *:|chromium|tombstone" logcat.txt | grep -vE "AppsFilter|SystemServerTiming|ActivityManagerTiming|AppWidgetServiceImpl" | cut -c1-400 | tail -150
   fi
   kill $mock
