@@ -30,6 +30,12 @@ def arrasta(i,n=None):
     wait(f'[...document.querySelectorAll(".dots")].some(d=>d.offsetWidth&&d.children[{i}].dataset.over=="true")')
     if n: shot(n)
     actions(dict(type='pointerUp',button=0)); wait('[...document.querySelectorAll(".dots")].every(d=>d.dataset.open=="false")',4)
+    time.sleep(.5); juntos()
+def juntos():
+    # Fechados, os três ficam no meio da tela e com o mesmo espaço entre eles.
+    m,r=js('const s=[...document.querySelectorAll(".dots")].find(d=>d.offsetWidth),b=s.getBoundingClientRect();return [b.x+b.width/2,[...s.querySelectorAll(".dot")].map(d=>{const q=d.getBoundingClientRect();return [q.left,q.right]})]')
+    a,b=r[1][0]-r[0][1],r[2][0]-r[1][1]
+    assert abs(a-b)<1 and abs((r[0][0]+r[2][1])/2-m)<1, f'pontinhos tortos: {a} {b} {r} {m}'
 end=lambda: rq('DELETE',S)
 
 if sys.argv[1] == 'criar':

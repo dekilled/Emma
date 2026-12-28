@@ -7,8 +7,13 @@ export const AREAS: { key: Area; name: string; icon: typeof Code }[] = [
   { key: "projetos", name: "Projetos", icon: Folder },
   { key: "code", name: "Code", icon: Code },
 ];
-/** Posições juntas: a barra do atual é mais larga, e o espaço entre os três fica igual. */
-const rest = (i: number, now: number) => (i - now) * 25 + (i === now ? 0 : i < now ? -0.5 : 0.5) + (1 - now) * 17;
+/** Medidas do ponto, da barra do atual e do espaço entre eles; as duas primeiras são as do CSS. */
+const DOT = 9, BAR = 24, GAP = 10;
+/** Centro de cada um quando estão juntos: espaço igual entre os três e o grupo todo no meio da tela. */
+const rest = (i: number, now: number) => {
+  const before = i * (DOT + GAP) + (i > now ? BAR - DOT : 0);
+  return before + (i === now ? BAR : DOT) / 2 - (2 * DOT + BAR + 2 * GAP) / 2;
+};
 /** Quanto o escolhido fica à vista antes de todos se juntarem. */
 const LINGER = 900;
 

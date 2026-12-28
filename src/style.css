@@ -42,6 +42,8 @@ input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--moon); fle
 ::placeholder { color: var(--dim); opacity: .8; }
 
 .splash, .empty { height: 100%; display: grid; place-content: center; justify-items: center; gap: 16px; padding: 24px; color: var(--dim); text-align: center; }
+.empty > p { color: color-mix(in oklab, var(--text) 82%, var(--dim)); }
+.empty button:not(.primary) { color: var(--text); background: color-mix(in oklab, var(--hers) 90%, transparent); }
 .app { height: 100%; position: relative; isolation: isolate; display: grid; grid-template-columns: 264px minmax(0, 1fr); }
 .app[data-view=panel] { grid-template-columns: 264px minmax(0, 1fr) 380px; }
 .only-small { display: none; }
@@ -84,7 +86,11 @@ input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--moon); fle
 .thread { max-width: 760px; margin: 0 auto; padding: 24px 20px; display: flex; flex-direction: column; gap: 16px; }
 .hello { padding-top: 13vh; display: grid; gap: 12px; justify-items: start; }
 .hello h1 { font-family: var(--serif); font-size: 2.5rem; font-weight: 500; line-height: 1.15; margin-top: 12px; }
-.hello > p { color: var(--dim); font-size: 1.125rem; }
+.hello > p { color: color-mix(in oklab, var(--text) 82%, var(--dim)); font-size: 1.125rem; }
+/* A lua é um círculo com só um lado aceso: o recuo põe a parte acesa na linha do texto. */
+.hello .moon.big { margin-left: -11px; }
+.hello button:not(.primary) { background: color-mix(in oklab, var(--hers) 90%, transparent); opacity: 1; }
+.hello button.quiet { color: var(--text); }
 .hello .chips { margin-top: 10px; }
 .hello .chips button { min-height: 42px; padding: 0 16px; border-radius: 21px; background: var(--hers); }
 .hello .note { margin-top: 20px; }
@@ -120,7 +126,7 @@ input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--moon); fle
 .box textarea { padding-left: 14px; }
 .box:focus-within { border-color: var(--moon); }
 .box textarea { border: 0; background: transparent; resize: none; outline: none; min-height: 42px; }
-.send { width: 42px; height: 42px; padding: 0; border: 0; border-radius: 50%; background: var(--moon); color: var(--on-moon); }
+.send { flex: none; width: max(42px, calc(var(--ctl) - 2px)); height: max(42px, calc(var(--ctl) - 2px)); padding: 0; border: 0; border-radius: 50%; background: var(--moon); color: var(--on-moon); }
 .send:hover:not(:disabled) { background: var(--moon); }
 .spent { display: flex; margin: 4px auto 0; border: 0; min-height: 32px; padding: 0 10px; font-size: .8125rem; color: var(--dim); }
 .inline.wrap { flex-wrap: wrap; }
