@@ -41,6 +41,9 @@ finish() {
 }
 trap finish EXIT
 mkdir -p telas
+# O WebView 113 desta imagem fica preso à fonte do Google Play Services, e o Android fecha o app quando ele reinicia.
+# O defeito é do WebView antigo (corrigido no 118) e o Lumna não usa o Play Services, então ele sai de cena.
+adb shell pm disable-user --user 0 com.google.android.gms
 adb install -r "$1"
 # A pergunta do sistema cobriria a tela no meio do roteiro.
 adb shell pm grant $pkg android.permission.RECORD_AUDIO
