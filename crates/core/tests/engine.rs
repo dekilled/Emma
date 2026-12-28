@@ -673,6 +673,55 @@ async fn o_app_comeca_o_que_ela_so_prometeu() {
     assert_eq!(bodies.lock().unwrap().iter().filter(|b| is_front(b)).count(), 4, "um aviso só para cada promessa");
 }
 
+/// Fala atrás de fala não chega nele sem ela desenvolver antes.
+#[tokio::test(flavor = "multi_thread")]
+async fn fala_corrida_volta_para_virar_cena() {
+    const RUSHED: &str = include_str!("falas-corridas.md");
+    const SCENE: &str = include_str!("cena-desenvolvida.md");
+    let mem = ("update_memory", json!({"where_stopped": "Capítulo 1 pronto."}));
+    let (url, bodies) = worker(move |n, _| match n {
+        0 => claude("", &[("write_file", json!({"path": "cap1.md", "content": RUSHED})), mem.clone()]),
+        1 => claude("Capítulo pronto, corrido mesmo.", &[]),
+        2 => claude("", &[("write_file", json!({"path": "cap1.md", "content": SCENE}))]),
+        _ => claude("O capítulo 1 está em cap1.md.", &[]),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup(&url);
+    let c = app.conversation(&app.call("project_create", json!({"name": "P"})));
+    let w = app.send_work(&c, "escreve o capítulo 1").await;
+    let t = app.wait(&c, &w).await;
+    assert_eq!((t["status"].as_str(), t["warning"].as_str().unwrap_or("")), (Some("done"), ""), "{t}");
+    assert_eq!(app.reply(&w), "O capítulo 1 está em cap1.md.", "o primeiro aviso não vale mais");
+    {
+        let b = bodies.lock().unwrap();
+        assert_eq!(b.len(), 4, "sem volta extra pela memória, que já estava em dia");
+        let nudge = last_user(&b[2]);
+        assert!(nudge.contains("cap1.md: 7 falas") && nudge.contains("cap1.md: 4 falas"), "{nudge}");
+    }
+}
+
+/// Se ela insiste, o app não gira para sempre e conta a ele onde ficou corrido.
+#[tokio::test(flavor = "multi_thread")]
+async fn fala_corrida_teimosa_vira_aviso() {
+    const RUSHED: &str = include_str!("falas-corridas.md");
+    let (url, bodies) = worker(move |n, _| match n {
+        0 => claude("", &[("write_file", json!({"path": "cap1.md", "content": RUSHED})), ("update_memory", json!({"where_stopped": "Cap 1."}))]),
+        _ => claude("Está em cap1.md.", &[]),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup(&url);
+    let c = app.conversation(&app.call("project_create", json!({"name": "P"})));
+    let w = app.send_work(&c, "escreve o capítulo 1").await;
+    let t = app.wait(&c, &w).await;
+    assert_eq!(t["status"], "done", "{t}");
+    assert!(t["warning"].as_str().unwrap().contains("falas seguidas com pouca cena em cap1.md"), "{t}");
+    assert_eq!(bodies.lock().unwrap().len(), 3);
+}
+
 /// Conversar não é um modo: a mesma conversa abre cada trabalho com a especialidade e o esforço dele.
 #[tokio::test(flavor = "multi_thread")]
 async fn ela_escolhe_a_especialidade_do_trabalho() {

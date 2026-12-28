@@ -6,7 +6,7 @@ use crate::gate::{self, Facts, Rule};
 use crate::model::*;
 use crate::provider::{self, Delta, Failure, Request, Stop};
 use crate::secrets::SecretStore;
-use crate::{context, emma, err, files, git, media, memory, mirror, tools, Error, Result};
+use crate::{context, emma, err, files, git, media, memory, mirror, scene, tools, Error, Result};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -773,6 +773,8 @@ impl Engine {
 
         // Já foi avisada de que prometeu sem começar.
         let mut promised = false;
+        // Voltas dadas para desenvolver diálogo corrido, gravações até a última e se a memória já estava em dia.
+        let (mut scenes, mut writes, mut mem_done) = (0, 0, false);
         for _ in 0..MAX_TURNS {
             if cancel.is_cancelled() {
                 return Ok(End::Stopped);
@@ -940,7 +942,7 @@ impl Engine {
                         reply: &said,
                         wrote_files: last_write.is_some(),
                         changed_anything: ok.iter().any(|a| tools::changes_something(&a.tool)),
-                        memory_updated_after_write: last_mem > last_write,
+                        memory_updated_after_write: mem_done || last_mem > last_write,
                         front,
                         loose: self.db.project(&task.project_id)?.kind == "chat",
                         work_started: ok.iter().any(|a| tools::manages(&a.tool) && a.tool != "make_workspace"),
@@ -955,6 +957,27 @@ impl Engine {
                         None if promised && !facts.work_started && text.trim().is_empty() => Some(Rule::PromisedWithoutStarting),
                         v => v,
                     };
+                    // História entregue com fala atrás de fala volta para ela desenvolver antes do aviso.
+                    let rushes = if !front && facts.wrote_files && matches!(verdict, None | Some(Rule::MemoryBehind)) {
+                        scene::pending(&root, &task.request, &msgs)
+                    } else {
+                        vec![]
+                    };
+                    let now = ok.iter().filter(|a| tools::is_write(&a.tool)).count();
+                    // Sem gravação nova desde a última volta, ela decidiu deixar como está.
+                    if !rushes.is_empty() && scenes < 3 && now > writes {
+                        (scenes, writes) = (scenes + 1, now);
+                        mem_done = facts.memory_updated_after_write;
+                        if !text.is_empty() {
+                            self.push(id, &mut msgs, Msg::Assistant { text: text.clone(), calls: vec![], raw: reply.raw })?;
+                        }
+                        self.push(id, &mut msgs, Msg::user(scene::nudge(&rushes)))?;
+                        shown = before;
+                        self.db.set_reply(id, &shown)?;
+                        self.sink.emit(Event::Replace { task_id: id.into(), text: shown.clone() });
+                        self.activity(id, "Desenvolvendo as cenas de fala corrida");
+                        continue;
+                    }
                     if verdict.is_none() && shown.trim().is_empty() && !std::mem::replace(&mut blank, true) {
                         self.push(id, &mut msgs, Msg::user("[Conferência do app] Sua resposta chegou vazia para ele. Responda agora ao que ele disse, ou chame a ferramenta que o pedido precisa."))?;
                         continue;
@@ -1028,7 +1051,10 @@ impl Engine {
                             if !text.is_empty() {
                                 self.push(id, &mut msgs, raw_msg)?;
                             }
-                            self.finish(&shown)?
+                            match self.finish(&shown)? {
+                                End::Done(None) if !rushes.is_empty() => End::Done(Some(scene::note(&rushes))),
+                                end => end,
+                            }
                         }
                     };
                     if self.take_notes(id, true, &mut msgs)? {

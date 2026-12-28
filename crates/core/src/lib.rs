@@ -17,6 +17,7 @@ pub mod mirror;
 pub mod model;
 pub mod preview;
 pub mod provider;
+pub mod scene;
 pub mod secrets;
 pub mod tools;
 pub mod voice;
