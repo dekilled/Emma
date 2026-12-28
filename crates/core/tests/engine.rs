@@ -171,9 +171,14 @@ struct App {
 }
 
 fn open(dir: &Path) -> App {
+    open_db(dir, "lumna.db")
+}
+
+/// Outro banco sobre a mesma pasta de projetos: é o que sobra depois de reinstalar o app.
+fn open_db(dir: &Path, db: &str) -> App {
     let log = Log::default();
     let e = Engine::new(
-        &dir.join("lumna.db"),
+        &dir.join(db),
         dir.join("projetos"),
         Box::new(MemorySecrets::default()),
         Box::new(log.clone()),
@@ -837,8 +842,8 @@ async fn conversa_solta_entrega_o_zip() {
     assert_eq!((lib.as_array().unwrap().len(), lib[0]["kind"].as_str()), (1, Some("app")));
     assert!(bodies.lock().unwrap()[0]["system"].to_string().contains("conversa solta"));
     // Reinstalar: a conversa solta volta como conversa solta.
-    std::fs::remove_file(dir.path().join("lumna.db")).unwrap();
-    let again = open(dir.path()).call("boot", json!({}))["projects"].clone();
+    app.call("project_open", json!({"id": p["id"]}));
+    let again = open_db(dir.path(), "novo.db").call("boot", json!({}))["projects"].clone();
     assert_eq!((again.as_array().unwrap().len(), again[0]["kind"].as_str()), (1, Some("chat")));
 }
 
@@ -1011,6 +1016,8 @@ async fn memoria_atravessa_as_conversas() {
     let boot = app.call("boot", json!({}));
     let farol = boot["projects"].as_array().unwrap().iter().find(|p| p["name"] == "Farol").unwrap();
     assert_eq!((farol["kind"].as_str(), farol["instructions"].as_str()), (Some("projeto"), Some("Um app de marés.")));
+    // Abrir o projeto espera a pasta ficar em dia: a tarefa termina um instante antes disso.
+    app.call("project_open", json!({"id": farol["id"]}));
     assert!(dir.path().join("projetos/Farol/Memória do projeto.md").exists());
     let a = say(chat(), "manda pro code", "chat").await;
     assert_eq!(a[0]["ok"], true, "{a}");
@@ -1018,9 +1025,7 @@ async fn memoria_atravessa_as_conversas() {
     assert!(d["tasks"].as_array().unwrap().iter().any(|t| t["area"] == "code" && t["request"] == "Crie o login."));
     // Reinstalar: a memória geral e o cadeado voltam da pasta.
     app.call("project_open", json!({"id": cofre["id"]}));
-    drop(app);
-    std::fs::remove_file(dir.path().join("lumna.db")).unwrap();
-    let app = open(dir.path());
+    let app = open_db(dir.path(), "novo.db");
     assert_eq!(app.call("general_memory", json!({}))[0]["text"], "Prefere ser chamado de Capitão");
     let boot = app.call("boot", json!({}));
     assert!(boot["projects"].as_array().unwrap().iter().any(|p| p["name"] == "Cofre" && p["closed"] == true));
