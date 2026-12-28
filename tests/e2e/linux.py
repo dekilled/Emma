@@ -106,7 +106,7 @@ else:
     btn('Nova especialidade'); typ(xp('(//input[starts-with(@placeholder,"Roteirista")])[last()]'),'Nutrição'); click(xp('(//button[contains(.,"Salvar especialidade")])[last()]'))
     wait('[...document.querySelectorAll(".skill summary b")].some(b=>b.innerText==="Nutrição")'); shot('08c-especialidade')
     js('window.__TAURI_INTERNALS__.invoke("lumna",{cmd:"emma_import",args:{text:"<emma><personalidade>Dengosa.</personalidade><especialidades><especialidade nome=\\"Nutrição\\">Cardápios.</especialidade></especialidades></emma>"}}).then(()=>location.reload())'); time.sleep(1.5); wait('document.querySelector(".hers")')
-    click(el('.spent')); wait('[...document.querySelectorAll(".options [role=radio]")].some(b=>b.innerText==="Nutrição")'); click(el('.spent'))
+    click(el('.spent')); wait('[...document.querySelectorAll(".options [role=radio]")].some(b=>b.innerText==="Nutrição")'); assert js('return document.querySelector(".spent").innerText')=='Especialidade automática', 'conversa apareceu como modo'; shot('08c-automatica'); click(el('.spent'))
     click(el('[aria-label="Central"]')); btn('Configurações'); click(xp('//button[.//b="Personalidade"]')); wait('document.querySelector(".page-body textarea")?.value==="Dengosa."')
     click(xp('//summary[.//b="Nutrição"]')); time.sleep(.3); shot('08d-aberta'); click(xp('(//button[.="Remover"])[last()]')); btn('Remover especialidade'); wait('![...document.querySelectorAll(".skill summary b")].some(b=>b.innerText==="Nutrição")'); print('personalidade: ok')
     js('location.reload()'); time.sleep(1.5); wait('document.querySelector(".hers")')

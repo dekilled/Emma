@@ -369,7 +369,7 @@ impl Engine {
     }
 
     /// Abre um trabalho em segundo plano a partir de uma mensagem da conversa.
-    fn start_work(self: &Arc<Self>, parent: &Task, title: &str, brief: &str) -> Result<bool> {
+    fn start_work(self: &Arc<Self>, parent: &Task, title: &str, brief: &str, skill: &str) -> Result<(bool, String)> {
         let task = Task {
             id: new_id(),
             parent_id: Some(parent.id.clone()),
@@ -387,14 +387,38 @@ impl Engine {
             self.git(&project.id, git::ensure)?;
         }
         let wait = self.must_wait(&task)?;
-        let task = Task { status: if wait { "queued" } else { "running" }.into(), ..task };
-        self.add(&task, &self.db.profile(&task.profile_id)?, &project, &self.root(&project.id)?)?;
+        let (profile, model_id) = self.skill_for(&task, skill)?;
+        let task = Task { status: if wait { "queued" } else { "running" }.into(), profile_id: profile.id.clone(), model_id, ..task };
+        self.add(&task, &profile, &project, &self.root(&project.id)?)?;
         self.db.add_message(&task.conversation_id, &task.id, "work", "")?;
         self.sink.emit(Event::Task { task: task.clone() });
         if !wait {
             self.spawn(task.id);
         }
-        Ok(wait)
+        Ok((wait, if emma::auto(&profile) { String::new() } else { profile.name }))
+    }
+
+    /// As especialidades que ela pode escolher para um trabalho. Vazio quando a pessoa fixou uma.
+    fn skills(&self, now: &Profile) -> Result<Vec<String>> {
+        if !emma::auto(now) {
+            return Ok(vec![]);
+        }
+        Ok(self.db.profiles()?.into_iter().filter(|p| !emma::auto(p)).map(|p| p.name).collect())
+    }
+
+    /// A especialidade e o modelo de um trabalho: a que ela escolheu, a de código no Code, ou a da conversa.
+    fn skill_for(&self, task: &Task, name: &str) -> Result<(Profile, String)> {
+        let now = self.db.profile(&task.profile_id)?;
+        if emma::auto(&now) {
+            let all = self.db.profiles()?;
+            let same = |p: &&Profile| !emma::auto(p) && p.name.trim().to_lowercase() == name.trim().to_lowercase();
+            if let Some(p) = all.iter().find(same).or(all.iter().find(|p| task.area == "code" && p.key == "code")) {
+                // Modelo dela sem chave não derruba o trabalho: fica o da conversa.
+                let own = emma::resolve(&self.db, p)?.0.filter(|m| self.db.model(m).and_then(|m| self.access(&m)).is_ok());
+                return Ok((p.clone(), own.unwrap_or(task.model_id.clone())));
+            }
+        }
+        Ok((now, task.model_id.clone()))
     }
 
     /// Ela prometeu e não começou, nem depois do aviso: o app abre o trabalho com o que foi combinado.
@@ -402,7 +426,7 @@ impl Engine {
         let asked = task.request.lines().next().unwrap_or("").trim();
         let title = if asked.chars().count() > 12 { memory::clip(asked, 60) } else { "Fazer o combinado".into() };
         let brief = format!("Ele disse: {}\n\nVocê respondeu: {}\n\nFaça agora, por inteiro, o que você disse que ia fazer, e só isso: se ele quer ir aos poucos, entregue esta parte e deixe as próximas para combinar. Use a conversa para os detalhes.", task.request.trim(), said.trim());
-        let wait = self.start_work(task, &title, &brief)?;
+        let (wait, _) = self.start_work(task, &title, &brief, "")?;
         let detail = if wait { "Entrou na fila: começa quando o pedido anterior terminar" } else { "Ela prometeu e não começou, então o app começou por ela" };
         let action = self.db.add_action(&task.id, "start_work", &title, true, detail)?;
         self.sink.emit(Event::Action { action });
@@ -439,9 +463,9 @@ impl Engine {
                 return err(format!("Nesta área cada mensagem abre até {max} trabalho(s). Junte o resto em um deles ou use adjust_work."));
             }
             self.speak(&task.id, shown, say)?;
-            let wait = self.start_work(task, title, brief)?;
+            let (wait, skill) = self.start_work(task, title, brief, call.input["specialty"].as_str().unwrap_or(""))?;
             let how = if wait { "Entrou na fila: começa quando o pedido anterior terminar" } else { "Começou em segundo plano" };
-            (title.to_string(), how.to_string())
+            (title.to_string(), if skill.is_empty() { how.to_string() } else { format!("{how}. Especialidade: {skill}") })
         } else if call.name == "make_workspace" {
             let kind = if call.input["code"] == true { "code" } else { "projeto" };
             let p = self.promote(&task.project_id, get("name")?, get("instructions")?, kind)?;
@@ -705,14 +729,15 @@ impl Engine {
         let root = self.root(&task.project_id)?;
         let front = task.parent_id.is_none();
         let profile = self.db.profile(&task.profile_id)?;
-        // Na conversa vale a rapidez; o esforço escolhido vai para o trabalho.
-        let chosen = emma::resolve(&self.db, &profile)?.1;
-        let effort = if front { "low" } else { chosen.as_str() };
+        // O esforço escolhido vai para o trabalho. Na conversa vale a rapidez, mas quem coordena um projeto
+        // precisa pensar o bastante para agir, e não só responder.
+        let chosen = emma::work_effort(&self.db, &profile)?;
+        let effort = if front && (task.area == "chat" || chosen == "low") { "low" } else if front { "medium" } else { chosen.as_str() };
         let model = self.db.model(&task.model_id)?;
         let (prov, key) = self.access(&model)?;
         let project = self.db.project(&task.project_id)?;
         let mem = memory::key(&task.project_id, &task.area);
-        let defs = tools::defs(front, &task.area, project.closed);
+        let defs = tools::defs(front, &task.area, project.closed, &self.skills(&profile)?);
         let idle = Duration::from_secs(self.db.idle_secs().max(1));
         let mut unread = context::oversized_base(&self.db, &task.project_id, &root)?;
         let mut msgs = self.db.steps(id)?;

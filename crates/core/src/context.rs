@@ -79,7 +79,10 @@ fn area(area: &str, front: bool) -> &'static str {
 pub fn system(personality: &str, profile: &Profile, project: &Project, front: bool, from: &str) -> String {
     let role = if front { FRONT } else { WORK };
     let mut s = personality.trim().to_string();
-    if !profile.persona.trim().is_empty() {
+    if crate::emma::auto(profile) {
+        // Sem título: "Conversa" soaria como um modo que a impede de agir.
+        s.push_str(&format!("\n\n{}", profile.persona.trim()));
+    } else if !profile.persona.trim().is_empty() {
         s.push_str(&format!("\n\n# Sua especialidade agora: {}\n\n{}", profile.name, profile.persona.trim()));
     }
     s.push_str(&format!("\n{GUIDE}{role}\n\n{}\n\n# Projeto: {}", area(from, front), project.name));

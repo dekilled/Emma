@@ -2,7 +2,7 @@ import { ArrowUp, BookOpen, Mic, Volume2, FileText, Plus, X, Check, Code, Downlo
 import { Fragment, memo, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Action, Boot, call, Conversation, ConversationData, filesHidden, isAndroid, Project, ProjectData, Task, usd } from "./api";
+import { Action, Boot, call, Conversation, ConversationData, filesHidden, isAndroid, Profile, Project, ProjectData, Task, usd } from "./api";
 import type { Live } from "./App";
 import { ImportProvider, type Section } from "./Settings";
 import { hear, hush, MAX_SECS, record, Recording, say, useSaid, wake } from "./voice";
@@ -223,6 +223,9 @@ function Mine({ text, at, project, onOpen }: { text: string; at: string; project
   );
 }
 
+/** A de conversa é a automática: conversar não é um modo, ela troca de especialidade sozinha em cada trabalho. */
+const skillName = (p?: Profile, long = false) => (p?.key === "chat" ? (long ? "Especialidade automática" : "Automática") : p?.name);
+
 /** Arquivo escolhido que ainda não foi mandado. */
 function Pending({ file, onRemove }: { file: File; onRemove: () => void }) {
   const [src, setSrc] = useState("");
@@ -281,7 +284,7 @@ function Listen({ id, text, onError }: { id: string; text: string; onError: (e: 
 
 export default function Chat({ boot, conv, data, live, onSend, onResume, onStop, onSettings, onOpen, onCommit, onCode, onError, reload, area, project, info, nav }: Props) {
   const files = info?.files.map((f) => f.path) ?? [];
-  const [profile, setProfile] = useState((boot.profiles.find((p) => p.id === conv?.profile_id) ?? boot.profiles.find((p) => !conv && area === "code" && p.key === "code") ?? boot.profiles[0])?.id);
+  const [profile, setProfile] = useState((boot.profiles.find((p) => p.id === conv?.profile_id) ?? boot.profiles.find((p) => p.key === "chat") ?? boot.profiles[0])?.id);
   const [text, setText] = useState("");
   const [error, setError] = useState("");
   const [limit, setLimit] = useState(false);
@@ -454,14 +457,15 @@ export default function Chat({ boot, conv, data, live, onSend, onResume, onStop,
             : <button type="button" className="send" aria-label="Gravar áudio" title="Gravar áudio" aria-busy={hearing} disabled={hearing} onClick={mic}><Mic /></button>}
         </div>}
         <button type="button" className="spent" aria-expanded={limit} title="Especialidade, modelo e gasto" onClick={() => setLimit(!limit)}>
-          {boot.profiles.find((p) => p.id === profile)?.name}
+          {skillName(boot.profiles.find((p) => p.id === profile), true)}
         </button>
         {limit && (
           <div className="options">
             <p className="dim">{model ? model.name.replace(/^claude-/, "") : "Sem modelo"}, {usd(spent)} nesta conversa{info && `, ${usd(info.spending.month)} neste mês`}</p>
             <div className="chips" role="radiogroup" aria-label="Especialidade">
-              {boot.profiles.map((p) => <button type="button" key={p.id} role="radio" aria-checked={p.id === profile} onClick={() => setProfile(p.id)}>{p.name}</button>)}
+              {boot.profiles.map((p) => <button type="button" key={p.id} role="radio" aria-checked={p.id === profile} onClick={() => setProfile(p.id)}>{skillName(p)}</button>)}
             </div>
+            {boot.profiles.find((p) => p.id === profile)?.key === "chat" && <p className="dim">Ela mesma escolhe a especialidade de cada trabalho. Escolha uma só se quiser fixar.</p>}
             <Limit boot={boot} reload={reload} onDone={() => setLimit(false)} />
           </div>
         )}

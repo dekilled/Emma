@@ -388,7 +388,7 @@ function SkillCard({ p, boot, reload, onAsk, onCancel }: { p: Profile; boot: Boo
   );
   // Recolhidas, para a lista caber na tela; a nova já nasce aberta.
   if (!p.id) return <div className="block">{form}</div>;
-  return <details className="block skill"><summary><span className="grow"><b>{p.name}</b><small>{p.persona || "Sem instruções ainda"}</small></span><ChevronDown /></summary>{form}</details>;
+  return <details className="block skill"><summary><span className="grow"><b>{p.name}</b><small>{p.key === "chat" ? "Automática: conversa com você e escolhe a dos trabalhos" : p.persona || "Sem instruções ainda"}</small></span><ChevronDown /></summary>{form}</details>;
 }
 
 /** Um XML com tudo: personalidade, especialidades, modelos, voz, limites e provedores. */

@@ -308,7 +308,8 @@ async fn onde_paramos_depois_de_reabrir() {
     assert_eq!(b[1]["system"], b[2]["system"]);
     assert_eq!(z[a.len()]["content"][0]["signature"], "assinatura==");
     assert!(b[0]["system"].to_string().contains("Romance no litoral"));
-    assert_eq!(b[0]["output_config"]["effort"], "low");
+    // Em um projeto a conversa pensa um pouco mais do que no Chat, para agir e não só responder.
+    assert_eq!(b[0]["output_config"]["effort"], "medium");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -670,6 +671,48 @@ async fn o_app_comeca_o_que_ela_so_prometeu() {
     assert!(app.log.0.lock().unwrap().iter().any(|e| matches!(e, Event::Project { .. })), "a tela precisa ir junto");
     assert!(find(&c, &front).is_none(), "virar projeto não inventa trabalho");
     assert_eq!(bodies.lock().unwrap().iter().filter(|b| is_front(b)).count(), 4, "um aviso só para cada promessa");
+}
+
+/// Conversar não é um modo: a mesma conversa abre cada trabalho com a especialidade e o esforço dele.
+#[tokio::test(flavor = "multi_thread")]
+async fn ela_escolhe_a_especialidade_do_trabalho() {
+    let (url, bodies) = server(|_, body| {
+        if !is_front(body) {
+            return claude("Não deu para decidir o tema.", &[]);
+        }
+        let mut call = json!({"say": "Bora! Já comecei.", "title": "Capítulo", "brief": "Escrever."});
+        if last_user(body).split("</contexto_do_app>").last().unwrap().contains("escreve o capítulo") {
+            call["specialty"] = json!("História");
+        }
+        claude("", &[("start_work", call)])
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup(&url);
+    let run = |kind: &'static str, text: &'static str| {
+        let (app, bodies) = (&app, &bodies);
+        async move {
+            bodies.lock().unwrap().clear();
+            let c = app.conversation(&app.call("project_create", json!({"name": text, "kind": kind})));
+            let front = app.send(&c, text);
+            app.wait(&c, &front).await;
+            let w = app.call("conversation_open", json!({"id": c}))["tasks"].as_array().unwrap().iter().find(|t| t["parent_id"] == front.as_str()).unwrap()["id"].as_str().unwrap().to_string();
+            app.wait(&c, &w).await;
+            let b = bodies.lock().unwrap().clone();
+            let (front, work) = (b.iter().find(|b| is_front(b)).unwrap().clone(), b.iter().find(|b| !is_front(b)).unwrap().clone());
+            (front, work)
+        }
+    };
+    let (front, work) = run("projeto", "escreve o capítulo").await;
+    assert!(!front["system"].to_string().contains("Sua especialidade agora"), "conversa não é modo");
+    assert_eq!((front["output_config"]["effort"].as_str(), work["output_config"]["effort"].as_str()), (Some("medium"), Some("high")));
+    assert!(work["system"].to_string().contains("Sua especialidade agora: História"));
+    let (_, work) = run("code", "arruma o menu").await;
+    assert!(work["system"].to_string().contains("Sua especialidade agora: Código"));
+    // Sem escolher, o trabalho não herda a pressa da conversa.
+    let (_, work) = run("projeto", "organiza as notas").await;
+    assert_eq!(work["output_config"]["effort"], "high");
 }
 
 /// Transformar e começar na mesma resposta: o trabalho nasce em Projetos, não como entrega do Chat.

@@ -17,7 +17,8 @@ pub struct ToolDef {
 }
 
 /// Na conversa ela lê, anota e dispara trabalhos; quem grava arquivos é o trabalho em segundo plano.
-pub fn defs(front: bool, area: &str, closed: bool) -> Vec<ToolDef> {
+/// `skills` são as especialidades que ela pode dar a um trabalho quando a escolha é automática.
+pub fn defs(front: bool, area: &str, closed: bool, skills: &[String]) -> Vec<ToolDef> {
     let mut all = base_defs();
     // De workspace fechado e do Code nada vai para a memória geral.
     all.retain(|t| (t.name != "remember" || !(closed || area == "code")) && (t.name != "look_workspace" || area == "chat"));
@@ -36,6 +37,9 @@ pub fn defs(front: bool, area: &str, closed: bool) -> Vec<ToolDef> {
             "brief": s("O pedido completo, com tudo que ele quer, o que foi combinado e o resultado esperado")
         }, "required": ["say", "title", "brief"], "additionalProperties": false}),
     });
+    if let (false, Some(start)) = (skills.is_empty(), all.last_mut()) {
+        start.schema["properties"]["specialty"] = json!({"type": "string", "enum": skills, "description": "Especialidade que combina com este trabalho. Escolha você, pelo que ele é"});
+    }
     all.push(ToolDef {
         name: "adjust_work",
         description: "Manda um recado para um trabalho em segundo plano que ainda está rodando, quando ele muda ou completa o pedido.",

@@ -60,6 +60,17 @@ pub fn resolve(db: &Db, p: &Profile) -> Result<(Option<String>, String)> {
     Ok((model, effort.unwrap_or_default()))
 }
 
+/// A especialidade de conversa é a automática: ela conversa e escolhe a de cada trabalho.
+pub fn auto(p: &Profile) -> bool {
+    p.key == "chat"
+}
+
+/// Esforço de um trabalho. O "baixo" de fábrica da conversa é para responder rápido, não para trabalhar.
+pub fn work_effort(db: &Db, p: &Profile) -> Result<String> {
+    let own = if auto(p) && p.effort == "low" { String::new() } else { p.effort.clone() };
+    Ok(resolve(db, &Profile { effort: own, ..p.clone() })?.1)
+}
+
 /// Até a versão 4 cada perfil repetia a personalidade inteira. O começo igual em todos vira a personalidade
 /// e o resto fica na especialidade. Se cada um começa de um jeito, vale a do primeiro e nenhum texto se perde.
 pub fn split(db: &Db) -> Result<()> {
