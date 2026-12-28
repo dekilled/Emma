@@ -388,7 +388,11 @@ impl Engine {
     /// Executa as ferramentas que só existem na conversa. Devolve (alvo, detalhe).
     fn front_tool(self: &Arc<Self>, task: &Task, call: &Call, shown: &mut String) -> Result<(String, String)> {
         let get = |k: &str| call.input[k].as_str().map(str::trim).filter(|v| !v.is_empty()).ok_or_else(|| Error(format!("Falta o campo {k}.")));
-        let say = get("say")?;
+        // Quem já falou no texto da resposta não precisa repetir aqui.
+        let say = match get("say") {
+            Err(_) if !shown.trim().is_empty() => "",
+            r => r?,
+        };
         if matches!(call.name.as_str(), "start_work" | "adjust_work") && gate::claims_work(say) {
             return err("O campo say diz que algo já foi feito, mas o trabalho ainda vai começar. Reescreva e chame de novo. Nada começou.");
         }
@@ -687,6 +691,7 @@ impl Engine {
 
         let mut used_rules: HashSet<Rule> = HashSet::new();
         let mut cuts = 0;
+        let mut blank = false;
         // (caracteres enviados, tokens de entrada) da última volta, para prever o custo da próxima.
         let mut last: Option<(usize, i64)> = None;
 
@@ -863,6 +868,10 @@ impl Engine {
                         past_writes: self.db.has_writes(&task.project_id)?,
                     };
                     let verdict = gate::check(&facts);
+                    if verdict.is_none() && shown.trim().is_empty() && !std::mem::replace(&mut blank, true) {
+                        self.push(id, &mut msgs, Msg::user("[Conferência do app] Sua resposta chegou vazia para ele. Responda agora ao que ele disse, ou chame a ferramenta que o pedido precisa."))?;
+                        continue;
+                    }
                     // Depois destes avisos, um simples "ok" não entra na conversa.
                     if (used_rules.contains(&Rule::LongTextInChat) || used_rules.contains(&Rule::PromisedWithoutStarting)) && text.trim_end_matches(['.', '!']).eq_ignore_ascii_case("ok") {
                         shown = before.clone();
@@ -915,7 +924,7 @@ impl Engine {
 
     fn finish(&self, shown: &str) -> Result<End> {
         if shown.trim().is_empty() {
-            return Ok(End::Done(Some("O modelo terminou sem escrever resposta. Veja o registro das ações.".into())));
+            return Ok(End::Done(Some("O modelo respondeu vazio duas vezes seguidas. Mande de novo ou troque o modelo do perfil.".into())));
         }
         Ok(End::Done(None))
     }

@@ -481,6 +481,39 @@ async fn compativel_com_openai() {
     assert_eq!(b[2]["messages"].as_array().unwrap().last().unwrap()["tool_call_id"], "x2");
 }
 
+/// O Gemini manda as ferramentas sem índice, com uma assinatura que precisa voltar, e às vezes responde vazio.
+#[tokio::test(flavor = "multi_thread")]
+async fn gemini_com_duas_ferramentas_na_mesma_resposta() {
+    let (url, bodies) = server(|n, body| match n {
+        0 => R::Sse(vec![oa(json!({}), json!("stop"))]),
+        1 => R::Sse(vec![
+            oa(json!({"content":"Bora, vou montar."}), Value::Null),
+            oa(json!({"tool_calls":[{"id":"0","type":"function","extra_content":{"google":{"thought_signature":"ASSINA"}},"function":{"name":"make_workspace","arguments":"{\"name\":\"Escolhas\",\"instructions\":\"Um app.\"}"}}]}), Value::Null),
+            oa(json!({"tool_calls":[{"id":"0","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"nada.md\"}"}}]}), json!("tool_calls")),
+        ]),
+        2 => R::Sse(vec![oa(json!({"tool_calls":[{"id":"q","function":{"name":"read_file","arguments":"{quebrado"}}]}), json!("tool_calls"))]),
+        _ if body["messages"].as_array().unwrap().iter().all(|m| m["tool_calls"].as_array().into_iter().flatten().all(|c| serde_json::from_str::<Value>(c["function"]["arguments"].as_str().unwrap()).unwrap().is_object())) =>
+            R::Sse(vec![oa(json!({"content":"Tudo certo por aqui."}), json!("stop"))]),
+        _ => R::Sse(vec![oa(json!({"content":"argumento inválido"}), json!("stop"))]),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup_openai(&url);
+    let c = app.call("chat_create", json!({"title": "Oi"}))["conversation"]["id"].as_str().unwrap().to_string();
+    let id = app.send(&c, "faz um app de escolhas");
+    let t = app.wait(&c, &id).await;
+    assert_eq!(t["status"], "done", "{t}");
+    assert!(app.reply(&id).ends_with("Tudo certo por aqui."), "{}", app.reply(&id));
+    let b = bodies.lock().unwrap();
+    let msgs = b[2]["messages"].as_array().unwrap();
+    let calls = msgs.iter().find_map(|m| m["tool_calls"].as_array()).unwrap();
+    assert_eq!((calls.len(), &calls[0]["function"]["name"], &calls[1]["function"]["name"]), (2, &json!("make_workspace"), &json!("read_file")));
+    assert_eq!(calls[0]["extra_content"]["google"]["thought_signature"], "ASSINA");
+    assert!(calls[1]["extra_content"].is_null() && calls[0]["id"] != calls[1]["id"]);
+    assert!(app.call("boot", json!({}))["projects"].as_array().unwrap().iter().any(|p| p["name"] == "Escolhas"), "a primeira ferramenta rodou");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn duas_tarefas_ao_mesmo_tempo() {
     let (url, _) = server(|_, body| {
