@@ -44,8 +44,15 @@ if sys.argv[1] == 'criar':
     # Sem gerenciador de janelas, a janela de arquivos não ganha o teclado sozinha.
     ids=subprocess.run(['xdotool','search','--onlyvisible','--name','.'],capture_output=True,text=True).stdout.split()
     nomes={i:subprocess.run(['xdotool','getwindowname',i],capture_output=True,text=True).stdout.strip() for i in ids}
-    subprocess.run(['xdotool','windowfocus','--sync',next(i for i,n in nomes.items() if n and n!='Lumna')],check=True)
-    for a in (['type','--delay','30',arq],['key','Return']): subprocess.run(['xdotool',*a],check=True); time.sleep(1)
+    janela=next(i for i,n in nomes.items() if n and n!='Lumna')
+    subprocess.run(['xdotool','windowfocus','--sync',janela],check=True)
+    subprocess.run(['xdotool','type','--delay','30',arq],check=True)
+    # Numa máquina lenta o primeiro Enter só aceita a sugestão de nome; quem confirma fecha a janela.
+    for _ in range(10):
+        time.sleep(1)
+        if janela not in subprocess.run(['xdotool','search','--onlyvisible','--name','.'],capture_output=True,text=True).stdout.split(): break
+        subprocess.run(['xdotool','key','Return'],check=True)
+    else: shot('falha'); raise SystemExit('a janela de arquivos não fechou')
     wait('document.querySelector(".page-body .form-ok")?.innerText.includes("Minha Anthropic: importado")'); os.remove(arq); print('importar provedor: ok')
     assert js('return document.querySelectorAll(".page-body .block input")[0].value')=='Minha Anthropic', 'o cartão não atualizou'
     shot('02-config')
