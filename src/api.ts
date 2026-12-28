@@ -24,7 +24,8 @@ export type FileInfo = { path: string; size: number };
 
 /** `now` é o que vale de verdade: a escolha da pessoa ou o padrão do serviço. */
 export type Voice = {
-  provider_id: string; hear: string; speak: string; voice: string; using: { id: string; name: string } | null;
+  provider_id: string; hear_id: string; hear: string; speak: string; voice: string;
+  using: { id: string; name: string } | null; listening: { id: string; name: string } | null;
   now: { hear: string; speak: string; voice: string }; can_hear: boolean; can_speak: boolean;
 };
 export type Boot = {

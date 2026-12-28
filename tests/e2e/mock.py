@@ -15,9 +15,14 @@ class H(BaseHTTPRequestHandler):
             o=io.BytesIO(); w=wave.open(o,'wb'); w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000)
             w.writeframes(b''.join(struct.pack('<h',int(6000*math.sin(i/9))) for i in range(36000))); w.close(); tipo,out='audio/wav',o.getvalue()
         self.send_response(200); self.send_header('content-type',tipo); self.send_header('content-length',str(len(out))); self.end_headers(); self.wfile.write(out)
+    def do_GET(self):
+        # As vozes da conta, como no ElevenLabs. A chave precisa vir no cabeçalho dele.
+        certo=self.path.startswith('/v2/voices') and self.headers['xi-api-key']=='k'
+        out=json.dumps({'voices':[{'voice_id':'emma1','name':'Emma'},{'voice_id':'outra','name':'Outra voz'}]} if certo else {'detail':{'message':'chave errada'}}).encode()
+        self.send_response(200 if certo else 401); self.send_header('content-type','application/json'); self.send_header('content-length',str(len(out))); self.end_headers(); self.wfile.write(out)
     def do_POST(self):
         raw=self.rfile.read(int(self.headers['content-length']))
-        if '/audio/' in self.path: return self.fala(raw)
+        if '/audio/' in self.path or self.path.startswith('/v1/text-to-speech/emma1?'): return self.fala(raw)
         b=json.loads(raw)
         last=json.dumps(b['messages'][-1],ensure_ascii=False)
         self.send_response(200); self.send_header('content-type','text/event-stream'); self.end_headers()

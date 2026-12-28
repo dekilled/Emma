@@ -102,10 +102,18 @@ else:
     assert not js('return document.querySelector(".listen")'), 'ouvir sem voz cadastrada'
     js('const c=window.__TAURI_INTERNALS__.invoke;c("lumna",{cmd:"provider_save",args:{provider:{id:"",name:"Voz de teste",kind:"openai",base_url:"http://127.0.0.1:8099"},key:"k"}}).then(()=>location.reload())'); time.sleep(1.5); wait('document.querySelector(".hers")')
     click(el('[aria-label="Central"]')); btn('Configurações'); click(xp('//button[.//b="Voz"]')); wait('document.querySelector(".page-body select option:nth-child(2)")')
-    click(xp('//option[.="Voz de teste"]'))
+    click(xp('//span[text()="Quem fala"]/following-sibling::select/option[.="Voz de teste"]'))
     for n,v in (('Modelo que fala','fala-1'),('Voz','ana'),('Modelo que ouve','ouve-1')): typ(xp(f'//span[text()="{n}"]/following-sibling::input'),v)
     btn('Salvar voz'); wait('document.querySelector(".page-body .form-ok")'); shot('09-voz')
-    btn('Ouvir a voz salva'); wait('![...document.querySelectorAll("button")].find(b=>b.innerText.includes("Ouvir a voz")).disabled'); assert not js('return document.querySelector(".page-body .form-error")?.innerText'), 'a voz de teste falhou'
+    ouvir='![...document.querySelectorAll("button")].find(b=>b.innerText.includes("Ouvir a voz")).disabled'
+    btn('Ouvir a voz salva'); wait(ouvir); assert not js('return document.querySelector(".page-body .form-error")?.innerText'), 'a voz de teste falhou'
+    # A voz própria vem da lista da conta: um serviço fala e o outro continua ouvindo.
+    js('const c=window.__TAURI_INTERNALS__.invoke;c("lumna",{cmd:"provider_save",args:{provider:{id:"",name:"Estúdio de voz",kind:"elevenlabs",base_url:"http://127.0.0.1:8099"},key:"k"}}).then(()=>location.reload())'); time.sleep(1.5); wait('document.querySelector(".hers")')
+    click(el('[aria-label="Central"]')); btn('Configurações'); click(xp('//button[.//b="Voz"]')); wait('document.querySelector(".page-body select option:nth-child(3)")')
+    click(xp('//span[text()="Quem ouve"]/following-sibling::select/option[.="Voz de teste"]')); typ(xp('//span[text()="Modelo que ouve"]/following-sibling::input'),'ouve-1')
+    click(xp('//span[text()="Quem fala"]/following-sibling::select/option[.="Estúdio de voz"]')); wait('document.querySelector(".chips button")'); click(xp('//button[@role="radio"][.="Emma"]'))
+    btn('Salvar voz'); wait('document.querySelector(".page-body .form-ok")'); wait('document.querySelector(".page-body .dim").innerText.startsWith("Estúdio de voz fala e Voz de teste ouve")'); shot('09b-voz-propria')
+    btn('Ouvir a voz salva'); wait(ouvir); assert not js('return document.querySelector(".page-body .form-error")?.innerText'), 'a voz própria falhou'
     print('microfone do sistema:',rq('POST',S+'/execute/async',{'script':'const f=arguments[0];if(!navigator.mediaDevices)return f("sem mediaDevices");navigator.mediaDevices.getUserMedia({audio:true}).then(()=>f("abriu"),e=>f(e.name))','args':[]}))
     js('const c=new AudioContext(),o=c.createOscillator(),d=c.createMediaStreamDestination();o.connect(d);o.start();c.resume();window.som=[c,o,d];MediaDevices.prototype.getUserMedia=async()=>d.stream'); click(el('[aria-label="Central"]')); click(el('.resume')); wait('document.querySelector(".hers")')
     click(el('[aria-label="Gravar áudio"]')); wait('document.querySelector(".recording")?.innerText.includes("0:01")'); shot('09-gravando'); click(el('[aria-label="Enviar áudio"]'))

@@ -1118,7 +1118,7 @@ async fn voice_server(script: impl Fn(&str) -> (u16, &'static str, Vec<u8>) + Se
                 buf.extend_from_slice(&tmp[..n]);
                 let Some(h) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
                 let head = String::from_utf8_lossy(&buf[..h]).to_lowercase();
-                let len: usize = head.split("content-length: ").nth(1).unwrap().lines().next().unwrap().trim().parse().unwrap();
+                let len: usize = head.split("content-length: ").nth(1).map_or(0, |v| v.lines().next().unwrap().trim().parse().unwrap());
                 if n == 0 || buf.len() >= h + 4 + len {
                     break;
                 }
@@ -1144,7 +1144,7 @@ async fn voz_ouve_e_fala() {
         _ => (200, "audio/mpeg", b"som".to_vec()),
     })
     .await;
-    let v = Voice { base_url: url, key: "segredo".into(), hear: "whisper-x".into(), speak: "fala".into(), voice: "ana".into() };
+    let v = Voice { kind: "openai".into(), base_url: url, key: "segredo".into(), hear: "whisper-x".into(), speak: "fala".into(), voice: "ana".into() };
     assert_eq!(v.hear(b"RIFFsom".to_vec()).await.unwrap(), "oi, Emma");
     let (mime, som) = v.speak("Oi!").await.unwrap();
     assert_eq!((mime.as_str(), som.as_slice()), ("audio/mpeg", b"som".as_slice()));
@@ -1171,4 +1171,70 @@ async fn voz_escolhe_o_servico_sozinha() {
     assert_eq!(voice()["now"]["voice"], "pf_dora");
     app.call("voice_save", json!({"provider_id": p["id"], "voice": "pm_alex"}));
     assert_eq!((voice()["now"]["voice"].clone(), voice()["now"]["speak"].clone()), (json!("pm_alex"), json!("tts-kokoro")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn voz_propria_no_fish_audio() {
+    let (url, seen) = voice_server(|r| match r {
+        r if r.starts_with("GET /model") => (200, "application/json", br#"{"items": [{"_id": "abc", "title": "Emma", "type": "tts", "state": "trained"}, {"_id": "x", "title": "Canto", "type": "svc"}]}"#.to_vec()),
+        r if r.starts_with("POST /v1/asr") => (200, "application/json", br#"{"text": "<|speaker:0|>oi, Emma"}"#.to_vec()),
+        _ => (200, "audio/wav", b"som".to_vec()),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    let p = app.call("provider_save", json!({"provider": {"id": "", "name": "Fish Audio", "kind": "fish", "base_url": url}, "key": "segredo"}));
+    let e = app.e.clone();
+    let call = move |cmd: &'static str, a: Value| {
+        let e = e.clone();
+        tokio::task::spawn_blocking(move || dispatch(&e, cmd, &a))
+    };
+    assert_eq!(call("voice_list", json!({"provider_id": p["id"]})).await.unwrap().unwrap(), json!([{"id": "abc", "name": "Emma"}]));
+    // Sem voz escolhida não fala, para não sair uma diferente a cada frase.
+    app.call("voice_save", json!({"provider_id": p["id"]}));
+    assert!(call("speak", json!({"text": "Oi!"})).await.unwrap().unwrap_err().0.contains("Falta escolher a voz"));
+    app.call("voice_save", json!({"provider_id": p["id"], "voice": "abc"}));
+    assert_eq!(call("speak", json!({"text": "Oi!"})).await.unwrap().unwrap()["base64"], "c29t");
+    assert_eq!(call("hear", json!({"base64": "UklGRg=="})).await.unwrap().unwrap(), "oi, Emma");
+    let seen = seen.lock().unwrap();
+    assert!(seen[1].contains("model: s3-pro") && seen[1].contains("\"reference_id\":\"abc\"") && seen[1].contains("Bearer segredo"));
+    assert!(seen[2].contains("model: transcribe-2-pro") && seen[2].contains("name=\"audio\""));
+    // Falar com um e ouvir com outro.
+    let g = app.call("provider_save", json!({"provider": {"id": "", "name": "Gemini", "kind": "openai", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai"}, "key": "k"}));
+    app.call("voice_save", json!({"provider_id": p["id"], "voice": "abc", "hear_id": g["id"]}));
+    let v = app.call("boot", json!({}))["voice"].clone();
+    assert_eq!((v["using"]["name"].clone(), v["listening"]["name"].clone(), v["now"]["hear"].clone()), (json!("Fish Audio"), json!("Gemini"), json!("gemini-3.8-flash")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn voz_propria_no_elevenlabs() {
+    let (url, seen) = voice_server(|r| match r {
+        r if r.starts_with("GET /v2/voices") => (200, "application/json", br#"{"voices": [{"voice_id": "abc", "name": "Emma", "category": "generated"}]}"#.to_vec()),
+        r if r.starts_with("POST /v1/speech-to-text") => (200, "application/json", br#"{"text": "oi, Emma"}"#.to_vec()),
+        r if r.contains("text-to-speech/abc") => (200, "audio/wav", b"som".to_vec()),
+        _ => (402, "application/json", br#"{"detail": {"status": "x", "message": "Plano sem API"}}"#.to_vec()),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    let p = app.call("provider_save", json!({"provider": {"id": "", "name": "ElevenLabs", "kind": "elevenlabs", "base_url": url}, "key": "segredo"}));
+    let e = app.e.clone();
+    let call = move |cmd: &'static str, a: Value| {
+        let e = e.clone();
+        tokio::task::spawn_blocking(move || dispatch(&e, cmd, &a))
+    };
+    assert_eq!(call("voice_list", json!({"provider_id": p["id"]})).await.unwrap().unwrap(), json!([{"id": "abc", "name": "Emma"}]));
+    app.call("voice_save", json!({"provider_id": p["id"], "voice": "abc"}));
+    assert_eq!(call("speak", json!({"text": "Oi!"})).await.unwrap().unwrap()["base64"], "c29t");
+    assert_eq!(call("hear", json!({"base64": "UklGRg=="})).await.unwrap().unwrap(), "oi, Emma");
+    {
+        let seen = seen.lock().unwrap();
+        assert!(seen.iter().all(|r| r.contains("xi-api-key: segredo") && !r.contains("Bearer")));
+        assert!(seen[1].contains("output_format=wav_24000") && seen[1].contains("\"model_id\":\"eleven_v4\""));
+        assert!(seen[2].contains("scribe_v3") && seen[2].contains("name=\"file\""));
+    }
+    app.call("voice_save", json!({"provider_id": p["id"], "voice": "outra"}));
+    assert!(call("speak", json!({"text": "Oi!"})).await.unwrap().unwrap_err().0.contains("Plano sem API"));
+    app.call("voice_save", json!({"provider_id": p["id"], "voice": "../x"}));
+    assert!(call("speak", json!({"text": "Oi!"})).await.unwrap().is_err());
 }

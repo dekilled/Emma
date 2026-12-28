@@ -230,12 +230,13 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
         }
         "hear" => {
             let wav = base64::engine::general_purpose::STANDARD.decode(s(a, "base64")?).map_err(|_| Error("Áudio inválido.".into()))?;
-            json!(e.rt.block_on(voice::pick(e)?.hear(wav))?)
+            json!(e.rt.block_on(voice::pick(e, "listening")?.hear(wav))?)
         }
         "speak" => {
-            let (mime, audio) = e.rt.block_on(voice::pick(e)?.speak(s(a, "text")?))?;
+            let (mime, audio) = e.rt.block_on(voice::pick(e, "using")?.speak(s(a, "text")?))?;
             json!({"mime": mime, "base64": base64::engine::general_purpose::STANDARD.encode(audio)})
         }
+        "voice_list" => e.rt.block_on(voice::list(e, s(a, "provider_id")?))?,
         "voice_save" => {
             voice::save(e, a)?;
             Value::Null

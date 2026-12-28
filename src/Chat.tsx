@@ -442,7 +442,7 @@ export default function Chat({ boot, conv, data, live, onSend, onResume, onStop,
         {error && <p className="form-error" role="alert">{error}</p>}
         {!!attached.length && <ul className="pending" aria-label="Anexos">{attached.map((f, i) => <Pending key={`${i}${f.name}${f.size}`} file={f} onRemove={() => setAttached(attached.filter((x) => x !== f))} />)}</ul>}
         {lost && <div className="note"><p>O áudio continua aqui.</p><button type="button" onClick={() => setLost(undefined)}>Jogar fora</button><button type="button" className="primary" onClick={() => spoken(lost)}>Tentar de novo</button></div>}
-        {mute && <div className="note"><p>Para mandar áudio falta um serviço de voz: Venice, Gemini ou OpenAI.</p><button type="button" onClick={() => setMute(false)}>Agora não</button><button type="button" className="primary" onClick={() => onSettings("voice")}>Escolher a voz</button></div>}
+        {mute && <div className="note"><p>Para mandar áudio falta um serviço de voz: ElevenLabs, Fish Audio, Venice, Gemini ou OpenAI.</p><button type="button" onClick={() => setMute(false)}>Agora não</button><button type="button" className="primary" onClick={() => onSettings("voice")}>Escolher a voz</button></div>}
         {recording ? <Recorder onSend={spoken} onCancel={() => setRecording(false)} onError={(e) => { setRecording(false); setError(String(e)); }} /> : <div className="box">
           <input ref={pick} type="file" multiple hidden aria-label="Arquivos para anexar" onChange={(e) => { add(e.target.files); e.target.value = ""; }} />
           <button type="button" className="icon attach" aria-label="Anexar" title="Anexar imagem ou arquivo" onClick={() => pick.current?.click()}><Plus /></button>

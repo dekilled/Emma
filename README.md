@@ -9,7 +9,7 @@ Agente pessoal que roda dentro do app, no Android, no Windows e no Linux. Só o 
   - **Projetos**: a Emma divide o pedido entre o mínimo de agentes, aceita ordem nova no meio, pausa e retoma. O app pronto chega como um cartão dela, "Abrir o app".
   - **Code**: abre quantos agentes julgar necessários, e pedidos novos entram em fila, um de cada vez. Cada trabalho termina em um commit no git do projeto, com as diferenças na tela. O git é embutido, não precisa estar instalado.
 - Central, Projetos, Biblioteca, Configurações e Personalização (cor, estilo e cor dos botões, papel de parede, tema, fonte, tamanhos).
-- Voz: gravar áudio no botão do microfone e ouvir a Emma. Funciona sozinha com Venice, Gemini ou OpenAI cadastrados, e em Configurações, Voz, dá para trocar serviço, modelo e voz. O áudio vira texto no serviço escolhido e não fica guardado.
+- Voz: gravar áudio no botão do microfone e ouvir a Emma. Funciona sozinha com Venice, Gemini ou OpenAI cadastrados. Em Configurações, Voz, dá para usar uma voz própria do ElevenLabs ou do Fish Audio, escolhida na lista da conta, e ouvir por outro serviço. O áudio vira texto no serviço escolhido e não fica guardado.
 - Anexos pelo + da mensagem ou colando: a Emma vê imagens e PDFs, lê textos e pode levar o arquivo para dentro do app. Ficam na pasta Anexos do projeto, fora dos commits e do zip de entrega. Máximo de 20 MB cada.
 - Memória em três alcances: a geral vale em todas as conversas; a do workspace aparece fora dele só em resumo; a do Code fica no Code, que mostra fora só o que está pronto, o que falta e onde parou. Um workspace pode ser fechado: a memória dele só abre fora dali quando você cita o nome dele, e a conversa que leu também se fecha.
 - Chat com streaming, usando Anthropic ou qualquer serviço compatível com OpenAI.
@@ -68,7 +68,7 @@ A chave vai para o cofre do sistema. O app não copia o arquivo, e esconde do mo
 - O gasto é calculado pelos preços cadastrados. Quando o provedor não informa o consumo, ou a resposta cai no meio, o app estima.
 - A prévia só roda o que funciona no navegador. Servidor em Node, Python e afins não roda. O `localStorage` do app da prévia fica em `.lumna/previa.json`; IndexedDB e cookies não funcionam ali.
 - Se a mesma ficha mudar no app e no arquivo ao mesmo tempo, vale o arquivo. Apagar uma ficha por fora não a exclui; pelo app, sim.
-- Voz, imagem e sincronização ainda não existem. O motor já roda tarefas em paralelo e o banco já registra um diário de mudanças.
+- Geração de imagem e sincronização ainda não existem. O motor já roda tarefas em paralelo e o banco já registra um diário de mudanças.
 
 ## Instalar
 

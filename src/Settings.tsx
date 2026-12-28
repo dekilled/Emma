@@ -149,26 +149,57 @@ function General() {
   );
 }
 
+/** Serviços que só têm voz: não respondem no chat nem têm modelos com preço. */
+const VOICES: Record<string, { name: string; base_url: string }> = {
+  elevenlabs: { name: "ElevenLabs", base_url: "https://api.elevenlabs.io" },
+  fish: { name: "Fish Audio", base_url: "https://api.fish.audio" },
+};
+
 function VoiceForm({ boot, reload }: { boot: Boot; reload: () => Promise<void> }) {
-  const [v, setV] = useState({ provider_id: boot.voice.provider_id, hear: boot.voice.hear, speak: boot.voice.speak, voice: boot.voice.voice });
+  const [v, setV] = useState(() => { const { provider_id, hear_id, hear, speak, voice } = boot.voice; return { provider_id, hear_id, hear, speak, voice }; });
+  const [mine, setMine] = useState<{ id: string; name: string }[]>();
+  const [missed, setMissed] = useState("");
   const [testing, setTesting] = useState(false);
   const { run, note } = useSave(reload);
-  const { using, now, can_speak } = boot.voice;
+  const { using, listening, now, can_speak } = boot.voice;
+  const services = boot.providers.filter((p) => p.kind !== "anthropic");
+  const own = !!VOICES[services.find((p) => p.id === v.provider_id)?.kind ?? ""];
+  useEffect(() => {
+    setMine(undefined);
+    setMissed("");
+    if (!own) return;
+    let live = true;
+    call<{ id: string; name: string }[]>("voice_list", { provider_id: v.provider_id }).then((l) => live && setMine(l), (e) => live && setMissed(String(e)));
+    return () => { live = false; };
+  }, [v.provider_id, own]);
+  const same = v.provider_id === boot.voice.provider_id && v.hear_id === boot.voice.hear_id;
   const inp = (k: "hear" | "speak" | "voice", label: string, hint?: string) => (
-    <Field label={label} hint={hint}><input value={v[k]} placeholder={v.provider_id === boot.voice.provider_id && !boot.voice[k] ? now[k] : ""} onChange={(e) => setV({ ...v, [k]: e.target.value })} /></Field>
+    <Field label={label} hint={hint}><input value={v[k]} placeholder={same && !boot.voice[k] ? now[k] : ""} onChange={(e) => setV({ ...v, [k]: e.target.value })} /></Field>
   );
   return (
     <form className="stack" onSubmit={(e) => { e.preventDefault(); run(() => call("voice_save", v)); }}>
-      <p className="dim">{using ? `Usando ${using.name}. ` : "Cadastre Venice, Gemini ou OpenAI em Modelos e chaves, e a voz começa a funcionar sozinha. "}O áudio que você grava vai para esse serviço virar texto e não fica guardado no aparelho. O gasto com voz aparece só na conta do serviço, não na soma do app.</p>
-      <Field label="Serviço de voz">
-        <select value={v.provider_id} onChange={(e) => setV({ ...v, provider_id: e.target.value, hear: "", speak: "", voice: "" })}>
-          <option value="">Escolher sozinho</option>
-          {boot.providers.filter((p) => p.kind === "openai").map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select>
-      </Field>
+      <p className="dim">{using ? `${using.name} fala${listening && listening.id !== using.id ? ` e ${listening.name} ouve` : " e ouve"}. ` : "Cadastre ElevenLabs, Fish Audio, Venice, Gemini ou OpenAI em Modelos e chaves. "}O áudio que você grava vai para o serviço virar texto e não fica guardado no aparelho. O gasto com voz aparece só na conta do serviço, não na soma do app.</p>
+      <div className="grid">
+        <Field label="Quem fala">
+          <select value={v.provider_id} onChange={(e) => setV({ ...v, provider_id: e.target.value, speak: "", voice: "" })}>
+            <option value="">Escolher sozinho</option>
+            {services.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </Field>
+        <Field label="Quem ouve">
+          <select value={v.hear_id} onChange={(e) => setV({ ...v, hear_id: e.target.value, hear: "" })}>
+            <option value="">O mesmo que fala</option>
+            {services.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </Field>
+      </div>
+      {inp("voice", "Voz", own ? "Escolha uma das suas abaixo, ou cole o código dela." : undefined)}
+      {own && (missed ? <p className="form-error" role="alert">{missed}</p>
+        : !mine ? <p className="dim" role="status">Buscando suas vozes</p>
+        : mine.length ? <div className="chips" role="radiogroup" aria-label="Suas vozes">{mine.map((m) => <button type="button" key={m.id} role="radio" aria-checked={m.id === v.voice} onClick={() => setV({ ...v, voice: m.id })}>{m.name}</button>)}</div>
+        : <p className="dim">Nenhuma voz salva nesta conta. Crie a voz no site do serviço e volte aqui.</p>)}
       <div className="grid">
         {inp("speak", "Modelo que fala", "Vazio usa o padrão do serviço")}
-        {inp("voice", "Voz")}
         {inp("hear", "Modelo que ouve", "Vazio usa o padrão do serviço")}
       </div>
       {note}
@@ -215,23 +246,24 @@ function ProviderCard({ p, boot, reload, onAsk }: { p: Provider; boot: Boot; rel
         <div className="grid">
           <Field label="Nome"><input value={v.name} placeholder="Venice, OpenRouter, Ollama" onChange={(e) => setV({ ...v, name: e.target.value })} /></Field>
           <Field label="Tipo">
-            <select value={v.kind} onChange={(e) => setV({ ...v, kind: e.target.value })}>
+            <select value={v.kind} onChange={(e) => setV({ ...v, kind: e.target.value, ...VOICES[e.target.value] })}>
               <option value="anthropic">Anthropic</option>
               <option value="openai">Compatível com OpenAI</option>
+              {Object.entries(VOICES).map(([k, s]) => <option key={k} value={k}>{s.name} (só voz)</option>)}
             </select>
           </Field>
         </div>
         <Field label="Endereço da API" hint={v.kind === "openai" ? "Até antes de /chat/completions, em geral terminando em /v1." : undefined}>
           <input inputMode="url" value={v.base_url} onChange={(e) => setV({ ...v, base_url: e.target.value })} />
         </Field>
-        <Field label="Chave de API"><input type="password" autoComplete="off" value={key} placeholder={p.has_key ? "Guardada. Digite para trocar" : "Cole a chave aqui"} onChange={(e) => setKey(e.target.value)} /></Field>
+        <Field label="Chave de API" hint={v.kind === "elevenlabs" ? "Ao criar a chave, libere Texto para fala, Fala para texto e a leitura de Vozes." : undefined}><input type="password" autoComplete="off" value={key} placeholder={p.has_key ? "Guardada. Digite para trocar" : "Cole a chave aqui"} onChange={(e) => setKey(e.target.value)} /></Field>
         {note}
         <div className="buttons">
           {p.id && <button type="button" className="danger" onClick={() => onAsk({ text: `Remover ${p.name} e apagar a chave deste aparelho?`, yes: "Remover provedor", run: () => run(() => call("delete", { table: "providers", id: p.id })) })}>Remover</button>}
           <button className="primary">Salvar provedor</button>
         </div>
       </form>
-      {p.id && (
+      {p.id && !VOICES[p.kind] && (
         <div className="models">
           <h3>Modelos</h3>
           {models.map((m) => model?.id === m.id ? null : (

@@ -19,13 +19,13 @@ Depois guarde este arquivo em lugar seguro, fora das pastas de projeto.
 
 Para pôr mais de um, repita as três linhas acima, uma embaixo da outra.
 
-Provedores que o app já conhece: Anthropic, OpenAI, OpenRouter, Venice, Gemini, Groq, DeepSeek, Mistral, xAI e Ollama.
+Provedores que o app já conhece: Anthropic, OpenAI, OpenRouter, Venice, Gemini, Groq, DeepSeek, Mistral, xAI e Ollama. Só para a voz: ElevenLabs e Fish Audio.
 Outro serviço compatível com OpenAI precisa também da linha \"Endereço\", com o endereço da API.
 A linha \"Modelo\" é opcional e leva o preço em dólar por milhão de tokens: nome do modelo; entrada; saída.
 ";
 
 /// Nomes aceitos, tipo e endereço de cada serviço conhecido.
-const KNOWN: [(&[&str], &str, &str, &str); 10] = [
+const KNOWN: [(&[&str], &str, &str, &str); 12] = [
     (&["anthropic", "claude"], "Anthropic", "anthropic", "https://api.anthropic.com"),
     (&["openrouter"], "OpenRouter", "openai", "https://openrouter.ai/api/v1"),
     (&["venice", "veniceai"], "Venice", "openai", "https://api.venice.ai/api/v1"),
@@ -35,6 +35,8 @@ const KNOWN: [(&[&str], &str, &str, &str); 10] = [
     (&["mistral", "mistralai"], "Mistral", "openai", "https://api.mistral.ai/v1"),
     (&["xai", "grok"], "xAI", "openai", "https://api.x.ai/v1"),
     (&["ollama"], "Ollama", "openai", "http://localhost:11434/v1"),
+    (&["fishaudio", "fish"], "Fish Audio", "fish", "https://api.fish.audio"),
+    (&["elevenlabs", "eleven", "11labs"], "ElevenLabs", "elevenlabs", "https://api.elevenlabs.io"),
     (&["openai", "chatgpt"], "OpenAI", "openai", "https://api.openai.com/v1"),
 ];
 
@@ -286,7 +288,7 @@ pub fn import(e: &std::sync::Arc<Engine>, text: &str) -> Result<Value> {
                 reasoning: claude,
             })?;
         }
-        let has_model = e.db.models()?.iter().any(|m| m.provider_id == saved.id);
+        let has_model = crate::voice::only_voice(&saved.kind) || e.db.models()?.iter().any(|m| m.provider_id == saved.id);
         done.push(json!({"name": saved.name, "has_model": has_model}));
     }
     Ok(json!(done))

@@ -81,7 +81,7 @@ fn body(req: &Request) -> Value {
 pub(crate) fn error_text(raw: &str) -> String {
     let v: Value = serde_json::from_str(raw).unwrap_or_default();
     let e = &v["error"];
-    let msg = e["message"].as_str().or(e.as_str()).or(v["message"].as_str());
+    let msg = e["message"].as_str().or(e.as_str()).or(v["message"].as_str()).or(v["detail"]["message"].as_str());
     msg.map(String::from).unwrap_or_else(|| raw.chars().take(500).collect())
 }
 
