@@ -1,6 +1,6 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile } from "@tauri-apps/plugin-fs";
-import { AudioLines, ChevronDown, Brain, FileDown, FileUp, Folder, Gauge, HardDrive, KeyRound, Play, Plus, Sparkles, Trash2 } from "lucide-react";
+import { ArrowRightLeft, AudioLines, ChevronDown, Brain, FileDown, FileUp, Folder, FolderOpen, Gauge, HardDrive, KeyRound, Pencil, Play, Plus, Sparkles, Trash2 } from "lucide-react";
 import { FormEvent, useEffect, useState } from "react";
 import { Boot, call, filesHidden, isAndroid, MemoryItem, Model, Profile, Project, Provider } from "./api";
 import { pickedName, ShowFolder, toB64 } from "./Files";
@@ -428,7 +428,23 @@ function ImportEmma({ reload }: { reload: () => Promise<void> }) {
   );
 }
 
-export function ProjectForm({ project, onSaved, onClose, onDelete }: { project?: Project; onSaved: (p: Project) => Promise<void>; onClose: () => void; onDelete?: () => void }) {
+const MOVE = { projeto: "Passar para o Code", code: "Passar para Projetos", chat: "" };
+
+/** O que dá para fazer com um projeto sem abrir ele. */
+export function ProjectMenu({ project, onClose, onOpen, onMove, onEdit, onDelete }: { project: Project; onClose: () => void; onOpen: () => void; onMove: () => void; onEdit: () => void; onDelete: () => void }) {
+  return (
+    <Sheet title={project.name} onClose={onClose}>
+      <div className="menu">
+        <button onClick={onOpen}><FolderOpen /> Abrir</button>
+        <button onClick={onMove}><ArrowRightLeft /> {MOVE[project.kind]}</button>
+        <button onClick={onEdit}><Pencil /> Nome e instruções</button>
+        <button onClick={onDelete}><Trash2 /> Tirar da lista</button>
+      </div>
+    </Sheet>
+  );
+}
+
+export function ProjectForm({ project, kind, onSaved, onClose, onDelete, onMove }: { project?: Project; kind: Project["kind"]; onSaved: (p: Project) => Promise<void>; onClose: () => void; onDelete?: () => void; onMove?: () => void }) {
   const [name, setName] = useState(project?.name ?? "");
   const [instructions, setInstructions] = useState(project?.instructions ?? "");
   const [closed, setClosed] = useState(project?.closed ?? false);
@@ -438,7 +454,7 @@ export function ProjectForm({ project, onSaved, onClose, onDelete }: { project?:
     try {
       await onSaved(project
         ? await call<Project>("project_update", { id: project.id, name, instructions, closed })
-        : await call<Project>("project_create", { name, instructions, closed }));
+        : await call<Project>("project_create", { name, instructions, closed, kind }));
     } catch (x) {
       setError(String(x));
     }
@@ -448,13 +464,13 @@ export function ProjectForm({ project, onSaved, onClose, onDelete }: { project?:
       const f = await open({ filters: [{ name: "Zip", extensions: ["zip"] }] });
       if (!f) return;
       const base64 = toB64(await readFile(f));
-      await onSaved(await call<Project>("project_import", { name: name.trim() || pickedName(f).replace(/\.zip$/i, ""), base64 }));
+      await onSaved(await call<Project>("project_import", { name: name.trim() || pickedName(f).replace(/\.zip$/i, ""), base64, kind }));
     } catch (x) {
       setError(String(x));
     }
   }
   return (
-    <Sheet title={project ? "Projeto" : "Novo projeto"} onClose={onClose}>
+    <Sheet title={project ? "Projeto" : kind === "code" ? "Novo projeto do Code" : "Novo projeto"} onClose={onClose}>
       <form className="stack" onSubmit={submit}>
         <Field label="Nome"><input autoFocus value={name} onChange={(e) => setName(e.target.value)} /></Field>
         <Field label="Instruções" hint="Entram em todas as conversas deste projeto."><textarea rows={7} value={instructions} onChange={(e) => setInstructions(e.target.value)} /></Field>
@@ -463,6 +479,7 @@ export function ProjectForm({ project, onSaved, onClose, onDelete }: { project?:
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="buttons">
           {!project && <button type="button" onClick={importar}><FileUp /> Importar zip</button>}
+          {onMove && <button type="button" onClick={onMove}><ArrowRightLeft /> {MOVE[project!.kind]}</button>}
           {onDelete && <button type="button" className="danger" onClick={onDelete}>Tirar da lista</button>}
           <button className="primary" disabled={!name.trim()}>{project ? "Salvar projeto" : "Criar projeto"}</button>
         </div>
@@ -472,12 +489,12 @@ export function ProjectForm({ project, onSaved, onClose, onDelete }: { project?:
 }
 
 /** Vincular uma pasta que já existe é sempre escolha da pessoa, nunca da Emma. */
-export function LinkWorkspace({ onSaved, onClose }: { onSaved: (p: Project) => Promise<void>; onClose: () => void }) {
+export function LinkWorkspace({ kind, onSaved, onClose }: { kind: Project["kind"]; onSaved: (p: Project) => Promise<void>; onClose: () => void }) {
   const [all, setAll] = useState<{ root: string; loose: { name: string; path: string }[] }>();
   const [error, setError] = useState("");
   useEffect(() => { call<NonNullable<typeof all>>("workspaces").then(setAll, (e) => setError(String(e))); }, []);
   const link = (path: string) =>
-    call<Project>("project_create", { name: pickedName(path), folder: path }).then(onSaved).catch((e) => setError(String(e)));
+    call<Project>("project_create", { name: pickedName(path), folder: path, kind }).then(onSaved).catch((e) => setError(String(e)));
   return (
     <Sheet title="Usar uma pasta que já existe" onClose={onClose}>
       <div className="stack">

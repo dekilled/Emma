@@ -155,9 +155,22 @@ else:
     wait('[...document.querySelectorAll(".results button")].filter(b=>b.innerText.includes("Ver o que mudou")).length'); js('[...document.querySelectorAll(".results button")].filter(b=>b.innerText.includes("Ver o que mudou")).pop().click()')
     wait('document.querySelector(".diff .code-lines [data-o=\'+\']")'); time.sleep(.4); shot('15-code'); print('code com commit: ok')
     assert js('return !!document.querySelector(".run-card[aria-label=\'Rodar projeto\']")'), 'no Code quem roda é o cartão dela'
+    # Outra conversa do mesmo projeto, com nome próprio, para outra parte dele.
+    n=js('return document.querySelectorAll(".side .row-wrap").length'); click(el('.top [aria-label="Nova conversa"]')); wait(f'document.querySelectorAll(".side .row-wrap").length=={n+1}&&!document.querySelector(".hers")')
+    typ(el('.box textarea'),'faz um app contador verde'); click(el('.send')); wait('document.querySelector(".run-card")&&!document.querySelector(".working")')
+    click(el('.side .row[aria-current=true]~[aria-label^="Renomear"]')); clear(el('.confirm input')); typ(el('.confirm input'),'Backend'); btn('Salvar nome'); wait('document.querySelector(".title small")?.innerText=="Backend"'); time.sleep(.3); shot('16-conversas'); print('duas conversas no Code: ok')
     click(el('[aria-label="Central"]')); wait('document.querySelector(".cards")'); time.sleep(.3); shot('16-central')
-    btn('Biblioteca'); wait('document.querySelectorAll(".shelf li").length>=3'); time.sleep(.5); shot('17-biblioteca'); click(el('[aria-label="Voltar"]'))
+    btn('Biblioteca'); wait('document.querySelectorAll(".shelf li").length>=3'); time.sleep(.5); shot('17-biblioteca')
+    btn('Imagens'); wait('document.querySelector(".shelf img")?.naturalWidth>0&&[...document.querySelectorAll(".thumb")].every(t=>t.dataset.kind=="imagem")'); time.sleep(.3); shot('17-imagens'); print('imagens na biblioteca: ok'); click(el('[aria-label="Voltar"]'))
+    # Cada área com a própria lista; os três pontinhos passam o projeto de uma para a outra.
+    nomes='[...document.querySelectorAll(".tile b")].map(b=>b.innerText).join()'
+    btn('Code'); wait('document.querySelector(".top h1")?.innerText=="Code"&&'+nomes+'=="O Farol"'); time.sleep(.3); shot('18-lista-code')
+    click(el('[aria-label="Opções de O Farol"]')); wait('document.querySelector(".menu")'); time.sleep(.3); shot('18-passar'); btn('Passar para Projetos'); wait('document.querySelector(".moved")?.innerText.includes("em Projetos")&&!document.querySelector(".tile")'); time.sleep(.3); shot('18-code-vazio')
+    click(el('[aria-label="Central"]'))
     btn('Projetos'); wait('document.querySelector(".tile")'); time.sleep(.4); shot('18-projetos'); click(el('[aria-label="Opções de projetos"]')); btn('Usar uma pasta que já existe'); wait('document.querySelector(".sheet .dim")'); time.sleep(.3); shot('19-vincular'); click(el('.sheet header button'))
+    # De dentro do projeto a conversa continua aberta, já no Code.
+    click(el('.tile .open')); wait('document.querySelector(".app").dataset.area=="projetos"&&document.querySelector(".title small")'); click(el('.title')); btn('Passar para o Code')
+    wait('document.querySelector(".app").dataset.area=="code"&&!document.querySelector(".sheet")&&document.querySelector(".title strong")?.innerText=="O Farol"'); print('passar de uma área para a outra: ok')
     click(el('[aria-label="Central"]')); btn('Personalização'); wait('document.querySelector(".swatches")'); shot('20-visual')
     click(el('[aria-label="Menta"]')); btn('Dunas'); wait('getComputedStyle(document.documentElement).getPropertyValue("--accent")=="#62d6b0"'); shot('21-menta'); btn('Claro'); time.sleep(.5); shot('22-claro'); btn('Escuro')
     btn('Transparentes'); fundo='getComputedStyle(document.querySelector(".sample .buttons button")).backgroundColor'; wait(fundo+'=="rgba(0, 0, 0, 0)"')
@@ -170,6 +183,6 @@ else:
     wait('document.querySelector(".app").dataset.area=="projetos"&&document.querySelector(".title strong")?.innerText=="Contador"&&!document.querySelector(".working")'); time.sleep(.4); shot('25-workspace'); print('virou workspace: ok')
     rq('POST',S+'/window/rect',{'width':400,'height':820}); time.sleep(1); shot('10-celular')
     arrasta(2,'10-segurando'); time.sleep(.3); shot('10-code'); arrasta(1); time.sleep(.3)
-    click(el('[aria-label="Central"]')); time.sleep(.4); shot('10-central'); js('history.back()'); time.sleep(.5)
+    click(el('[aria-label="Central"]')); time.sleep(.4); shot('10-central'); btn('Projetos'); click(el('[aria-label="Opções de Contador"]')); time.sleep(.4); shot('10-passar'); click(el('[aria-label="Fechar"]')); js('history.back()'); time.sleep(.5)
     click(el('[aria-label="Conversas"]')); time.sleep(.5); shot('11-menu')
     js('history.back()'); time.sleep(.5); assert js('return document.querySelector(".app").dataset.view==""'), 'voltar não fechou o menu'; end()

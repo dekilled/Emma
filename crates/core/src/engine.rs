@@ -72,8 +72,6 @@ pub struct Start<'a> {
     /// Anexos já guardados na pasta do projeto.
     pub files: &'a [String],
     pub profile_id: &'a str,
-    /// chat, projetos ou code. Uma conversa solta é sempre da área Chat.
-    pub area: &'a str,
 }
 
 /// Código curto de um trabalho, para o modelo citar.
@@ -153,7 +151,7 @@ impl Engine {
     }
 
     /// A conversa solta vira workspace, com tudo que já tem.
-    fn promote(&self, project_id: &str, name: &str, instructions: &str) -> Result<Project> {
+    fn promote(&self, project_id: &str, name: &str, instructions: &str, kind: &str) -> Result<Project> {
         let p = self.db.project(project_id)?;
         if p.kind != "chat" {
             return err("Esta conversa já é de um workspace.");
@@ -168,7 +166,21 @@ impl Engine {
             folder = to.to_string_lossy().into();
         }
         self.db.save_project(project_id, name, instructions, &folder)?;
-        self.db.set_project_kind(project_id, "projeto")
+        self.db.set_project_kind(project_id, kind)
+    }
+
+    /// Passa um projeto de Projetos para o Code ou de volta. Pasta, conversas e memória vão junto, e o
+    /// que está rodando termina do jeito que começou.
+    pub fn move_project(&self, project_id: &str, kind: &str) -> Result<Project> {
+        if !matches!(kind, "projeto" | "code") {
+            return err("Um projeto é de Projetos ou do Code.");
+        }
+        if self.db.project(project_id)?.kind == "chat" {
+            return err("Esta conversa ainda não é um projeto.");
+        }
+        let p = self.db.set_project_kind(project_id, kind)?;
+        self.sync(project_id)?;
+        Ok(p)
     }
 
     /// Pasta geral dos workspaces e as pastas dela que ainda não são projeto. Vincular é escolha da pessoa.
@@ -290,8 +302,9 @@ impl Engine {
         };
         self.access(&self.db.model(&model_id)?)?;
         self.sync(&project.id)?;
-        let area = match s.area {
-            _ if project.kind == "chat" => "chat",
+        // A área é onde o projeto mora: cada um é de Projetos ou do Code.
+        let area = match project.kind.as_str() {
+            "chat" => "chat",
             "code" => "code",
             _ => "projetos",
         };
@@ -372,8 +385,7 @@ impl Engine {
             ..parent.clone()
         };
         let _one = self.queue.lock().unwrap();
-        // No Code cada pedido espera o anterior; os trabalhos do mesmo pedido rodam juntos.
-        let wait = task.area == "code" && self.db.open_works(&task.project_id)?.iter().any(|w| w.parent_id != task.parent_id);
+        let wait = self.must_wait(&task)?;
         let task = Task { status: if wait { "queued" } else { "running" }.into(), ..task };
         let project = self.db.project(&task.project_id)?;
         self.add(&task, &self.db.profile(&task.profile_id)?, &project, &self.root(&project.id)?)?;
@@ -408,18 +420,24 @@ impl Engine {
             let how = if wait { "Entrou na fila: começa quando o pedido anterior terminar" } else { "Começou em segundo plano" };
             (title.to_string(), how.to_string())
         } else if call.name == "make_workspace" {
-            let p = self.promote(&task.project_id, get("name")?, get("instructions")?)?;
+            let kind = if call.input["code"] == true { "code" } else { "projeto" };
+            let p = self.promote(&task.project_id, get("name")?, get("instructions")?, kind)?;
             self.speak(&task.id, shown, say)?;
             self.sink.emit(Event::Project { project: p.clone() });
             (p.name, "A conversa virou projeto".into())
         } else if call.name == "send_to_code" {
-            let p = tools::workspace(&self.db, get("workspace")?)?;
+            let mut p = tools::workspace(&self.db, get("workspace")?)?;
             let prompt = get("prompt")?;
+            if call.input["code"] == true && p.kind != "code" {
+                p = self.move_project(&p.id, "code")?;
+                self.sink.emit(Event::Project { project: p.clone() });
+            }
+            let place = if p.kind == "code" { "o Code" } else { "Projetos" };
             let profile = self.db.profiles()?.into_iter().find(|p| p.key == "code").map_or(task.profile_id.clone(), |p| p.id);
             let c = self.db.save_conversation(&new_id(), &p.id, "", &profile)?;
             // O que ele anexou neste pedido vai junto.
             let sent = media::send(&self.root(&task.project_id)?, &self.root(&p.id)?, &media::paths(&task.request))
-                .and_then(|files| self.start(Start { conversation_id: &c.id, text: prompt, files: &files, profile_id: &profile, area: "code" }));
+                .and_then(|files| self.start(Start { conversation_id: &c.id, text: prompt, files: &files, profile_id: &profile }));
             let sent = match sent {
                 Ok(t) => t,
                 Err(e) => {
@@ -429,7 +447,7 @@ impl Engine {
             };
             self.sink.emit(Event::Task { task: sent });
             self.speak(&task.id, shown, say)?;
-            (p.name, format!("Pedido enviado para o Code: {}", memory::clip(prompt, 160)))
+            (p.name, format!("Pedido enviado para {place}: {}", memory::clip(prompt, 160)))
         } else if call.name != "adjust_work" {
             let code = get("work")?;
             let all = self.db.tasks(&task.project_id, 60)?;
@@ -507,13 +525,19 @@ impl Engine {
             self.db.raise_limit(task_id, extra_usd)?;
         }
         let _one = self.queue.lock().unwrap();
-        let wait = t.area == "code" && t.parent_id.is_some() && self.db.open_works(&t.project_id)?.iter().any(|w| w.parent_id != t.parent_id);
+        let wait = t.parent_id.is_some() && self.must_wait(&t)?;
         let t = self.db.set_task(task_id, if wait { "queued" } else { "running" }, None, None)?;
         self.sink.emit(Event::Task { task: t.clone() });
         if !wait {
             self.launch(&t)?;
         }
         Ok(t)
+    }
+
+    /// No Code cada pedido espera o anterior da mesma conversa. Os trabalhos do mesmo pedido rodam
+    /// juntos, e cada conversa do projeto tem a própria fila.
+    fn must_wait(&self, t: &Task) -> Result<bool> {
+        Ok(t.area == "code" && self.db.open_works(&t.project_id)?.iter().any(|w| w.conversation_id == t.conversation_id && w.parent_id != t.parent_id))
     }
 
     /// Começa ou recomeça uma tarefa que já está no banco.
@@ -525,10 +549,11 @@ impl Engine {
         Ok(())
     }
 
-    /// Quando o último trabalho de um pedido acaba, começa o próximo pedido da fila.
-    fn advance(self: &Arc<Self>, project_id: &str) -> Result<()> {
+    /// Quando o último trabalho de um pedido acaba, começa o próximo pedido da fila da conversa.
+    fn advance(self: &Arc<Self>, project_id: &str, conversation_id: &str) -> Result<()> {
         let _one = self.queue.lock().unwrap();
-        let open = self.db.open_works(project_id)?;
+        let mut open = self.db.open_works(project_id)?;
+        open.retain(|w| w.conversation_id == conversation_id);
         if open.iter().any(|w| w.status == "running") {
             return Ok(());
         }
@@ -605,9 +630,8 @@ impl Engine {
             }
             if let Ok(task) = me.db.set_task(&task_id, status, error.as_deref(), warning.as_deref()) {
                 let _ = me.sync(&task.project_id);
-                let project = task.project_id.clone();
-                me.sink.emit(Event::Task { task });
-                let _ = me.advance(&project);
+                me.sink.emit(Event::Task { task: task.clone() });
+                let _ = me.advance(&task.project_id, &task.conversation_id);
             }
         });
     }

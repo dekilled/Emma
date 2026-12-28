@@ -1,4 +1,4 @@
-import { ArrowUp, BookOpen, Mic, Volume2, FileText, Plus, X, Check, Code, Download, GitCommitHorizontal, Play, Square, Trash2, TriangleAlert } from "lucide-react";
+import { ArrowUp, BookOpen, Mic, Volume2, FileText, Plus, X, Check, Code, Download, Folder, GitCommitHorizontal, Play, Square, Trash2, TriangleAlert } from "lucide-react";
 import { Fragment, memo, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -430,7 +430,7 @@ export default function Chat({ boot, conv, data, live, onSend, onResume, onStop,
                 <Text text={l?.text ?? m.text} />
                 {/* O trabalho aberto já aparece no próprio cartão, logo abaixo. */}
                 <Receipts actions={acts.filter((a) => !(a.ok && a.tool === "start_work"))} />
-                {acts.filter((a) => a.ok && a.tool === "send_to_code").map((a) => <div key={a.id} className="results"><button onClick={() => onCode(a.target)}><Code /> Ver no Code</button></div>)}
+                {acts.filter((a) => a.ok && a.tool === "send_to_code").map((a) => <div key={a.id} className="results"><button onClick={() => onCode(a.target)}>{boot.projects.find((p) => p.kind !== "chat" && p.name === a.target)?.kind === "projeto" ? <><Folder /> Ver em Projetos</> : <><Code /> Ver no Code</>}</button></div>)}
                 {t && <TaskFoot t={t} live={l} {...foot} />}
                 {t?.status === "running" ? <time>{hour(m.created_at)}</time> : end(m.id, m.text, m.created_at)}
               </article>

@@ -7,8 +7,8 @@ export type Model = {
   price_cache_read: number; price_cache_write: number; max_output: number; reasoning: boolean;
 };
 export type Profile = { id: string; key: string; name: string; persona: string; model_id: string | null; effort: string };
-export type Project = { id: string; name: string; instructions: string; folder: string; kind: "projeto" | "chat"; closed: boolean; updated_at: string };
-export type LibraryItem = { project_id: string; project: string; path: string; kind: "app" | "texto" | "arquivo"; title: string; excerpt: string; size: number; at: number };
+export type Project = { id: string; name: string; instructions: string; folder: string; kind: "projeto" | "code" | "chat"; closed: boolean; updated_at: string };
+export type LibraryItem = { project_id: string; project: string; path: string; kind: "app" | "texto" | "imagem" | "arquivo"; title: string; excerpt: string; size: number; at: number };
 export type Conversation = { id: string; project_id: string; title: string; profile_id: string };
 export type Message = { id: string; conversation_id: string; task_id: string | null; role: string; text: string; created_at: string };
 export type Status = "running" | "queued" | "done" | "failed" | "stopped" | "interrupted" | "paused_budget";

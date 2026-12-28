@@ -355,7 +355,7 @@ pub fn restore(db: &Db, mut s: Snapshot, root: &Path, copy: bool) -> Result<Proj
     let profiles = db.profiles()?;
     let Some(first) = profiles.first() else { return err("Nenhuma especialidade cadastrada.") };
     let p = db.save_project(&pid, &s.project.name, &s.project.instructions, &root.to_string_lossy())?;
-    let p = db.set_project_kind(&p.id, if s.project.kind == "chat" { "chat" } else { "projeto" })?;
+    let p = db.set_project_kind(&p.id, match s.project.kind.as_str() { k @ ("chat" | "code") => k, _ => "projeto" })?;
     let p = db.set_closed(&p.id, s.project.closed)?;
     db.save_memory(&pid, &s.memory)?;
     let code = crate::memory::key(&pid, "code");

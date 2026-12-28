@@ -55,7 +55,7 @@ pub fn context(db: &Db, task: &Task) -> Result<String> {
         c.push_str("(nenhum)\n");
     }
     for p in all.iter().take(OTHERS) {
-        let what = if p.kind == "chat" { "conversa" } else { "workspace" };
+        let what = match p.kind.as_str() { "chat" => "conversa", "code" => "workspace do Code", _ => "workspace" };
         if p.closed {
             c.push_str(&format!("- {what} \"{}\": memória fechada, só abre se ele pedir pelo nome\n", p.name));
             continue;

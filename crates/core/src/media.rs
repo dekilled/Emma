@@ -43,6 +43,11 @@ fn bytes(root: &Path, rel: &str) -> Result<Vec<u8>> {
     Ok(std::fs::read(p)?)
 }
 
+/// Pelo nome, é uma imagem que o app mostra? `lower` já vem em minúsculas.
+pub fn is_image(lower: &str) -> bool {
+    [".png", ".jpg", ".jpeg", ".webp", ".gif"].iter().any(|x| lower.ends_with(x))
+}
+
 /// É imagem ou PDF que o modelo consegue ver?
 pub fn is(root: &Path, rel: &str) -> bool {
     use std::io::Read;

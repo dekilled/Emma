@@ -35,7 +35,10 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
             })
         }
         "project_create" => {
-            let p = e.create_project(s(a, "name")?, a["instructions"].as_str().unwrap_or(""), a["folder"].as_str())?;
+            let mut p = e.create_project(s(a, "name")?, a["instructions"].as_str().unwrap_or(""), a["folder"].as_str())?;
+            if let Some(kind) = a["kind"].as_str().filter(|_| p.kind != "chat") {
+                p = e.move_project(&p.id, kind)?;
+            }
             match a["closed"].as_bool() {
                 Some(c) => json!(db.set_closed(&p.id, c)?),
                 None => json!(p),
@@ -60,6 +63,7 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
             db.save_project(&p.id, s(a, "name")?, s(a, "instructions")?, &p.folder)?;
             json!(db.set_closed(&p.id, a["closed"].as_bool().unwrap_or(p.closed))?)
         }
+        "project_move" => json!(e.move_project(s(a, "id")?, s(a, "kind")?)?),
         // Só tira da lista. A pasta e os arquivos continuam no aparelho.
         "project_delete" => {
             db.soft_delete("projects", s(a, "id")?)?;
@@ -110,7 +114,6 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
             text: s(a, "text")?,
             files: &a["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(String::from)).collect::<Vec<_>>(),
             profile_id: s(a, "profile_id")?,
-            area: a["area"].as_str().unwrap_or("projetos"),
         })?),
         "task_stop" => {
             e.stop(s(a, "id")?);
@@ -205,7 +208,11 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(s(a, "base64")?)
                 .map_err(|_| Error("Arquivo inválido.".into()))?;
-            json!(e.import_project(s(a, "name")?, &bytes)?)
+            let p = e.import_project(s(a, "name")?, &bytes)?;
+            json!(match a["kind"].as_str() {
+                Some(kind) if p.kind != "chat" => e.move_project(&p.id, kind)?,
+                _ => p,
+            })
         }
         "storage_use" => {
             e.use_dir(std::path::Path::new(s(a, "dir")?))?;

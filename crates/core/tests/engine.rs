@@ -891,10 +891,10 @@ async fn code_termina_em_commit() {
     let dir = tempfile::tempdir().unwrap();
     let app = open(dir.path());
     app.setup(&url);
-    let p = app.call("project_create", json!({"name": "App"}));
+    let p = app.call("project_create", json!({"name": "App", "kind": "code"}));
     app.call("file_write", json!({"project_id": p["id"], "path": "app.js", "content": "const n = 1;\n"}));
     let c = app.conversation(&p);
-    let front = app.call("send", json!({"conversation_id": c, "text": "troca", "profile_id": app.profile("code"), "area": "code"}))["id"].as_str().unwrap().to_string();
+    let front = app.call("send", json!({"conversation_id": c, "text": "troca", "profile_id": app.profile("code")}))["id"].as_str().unwrap().to_string();
     app.wait(&c, &front).await;
     let find = || app.call("conversation_open", json!({"id": c}));
     let w = find()["tasks"].as_array().unwrap().iter().find(|t| t["parent_id"] == front.as_str()).unwrap()["id"].as_str().unwrap().to_string();
@@ -935,15 +935,22 @@ async fn code_faz_um_pedido_de_cada_vez() {
     let dir = tempfile::tempdir().unwrap();
     let app = open(dir.path());
     app.setup(&url);
-    let p = app.call("project_create", json!({"name": "App"}));
+    let p = app.call("project_create", json!({"name": "App", "kind": "code"}));
     let c = app.conversation(&p);
-    let ask = |text: &str| app.call("send", json!({"conversation_id": c, "text": text, "profile_id": app.profile("code"), "area": "code"}))["id"].as_str().unwrap().to_string();
+    let ask = |text: &str| app.call("send", json!({"conversation_id": c, "text": text, "profile_id": app.profile("code")}))["id"].as_str().unwrap().to_string();
     let work = |front: &str| app.call("conversation_open", json!({"id": c}))["tasks"].as_array().unwrap().iter().find(|t| t["parent_id"] == front).unwrap().clone();
     let a = ask("faz o primeiro");
     app.wait(&c, &a).await;
     let b = ask("faz o segundo");
     app.wait(&c, &b).await;
     assert_eq!((work(&a)["status"].as_str(), work(&b)["status"].as_str()), (Some("running"), Some("queued")));
+    // Outra conversa do mesmo projeto cuida da parte dela sem esperar esta.
+    let c2 = app.conversation(&p);
+    let o = app.call("send", json!({"conversation_id": c2, "text": "faz o segundo", "profile_id": app.profile("code")}))["id"].as_str().unwrap().to_string();
+    app.wait(&c2, &o).await;
+    let w2 = app.call("conversation_open", json!({"id": c2}))["tasks"].as_array().unwrap().iter().find(|t| t["parent_id"] == o.as_str()).unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(app.wait(&c2, &w2).await["status"], "done");
+    assert_eq!((work(&a)["status"].as_str(), work(&b)["status"].as_str()), (Some("running"), Some("queued")), "a outra conversa não mexe nesta fila");
     let t = ask("acrescenta: em azul");
     app.wait(&c, &t).await;
     assert_eq!(work(&b)["status"], "queued");
@@ -996,7 +1003,7 @@ async fn memoria_atravessa_as_conversas() {
             return claude("", &[("make_workspace", json!({"say": "Virou!", "name": "Farol", "instructions": "Um app de marés."})), ("update_memory", json!({"status": "ideia guardada"}))]);
         }
         if ask.contains("manda") {
-            return claude("", &[("send_to_code", json!({"say": "Mandei pro Code.", "workspace": "aberto", "prompt": "Crie o login."}))]);
+            return claude("", &[("send_to_code", json!({"say": "Mandei pro Code.", "workspace": "aberto", "code": true, "prompt": "Crie o login."}))]);
         }
         claude("Oi!", &[])
     })
@@ -1005,29 +1012,33 @@ async fn memoria_atravessa_as_conversas() {
     let app = open(dir.path());
     app.setup(&url);
     let (aberto, cofre) = (app.call("project_create", json!({"name": "Aberto"})), app.call("project_create", json!({"name": "Cofre", "closed": true})));
-    let say = |c: String, text: &'static str, area: &'static str| {
+    let say = |c: String, text: &'static str| {
         let app = &app;
         async move {
-            let t = app.call("send", json!({"conversation_id": c, "text": text, "profile_id": app.profile("chat"), "area": area}))["id"].as_str().unwrap().to_string();
+            let t = app.call("send", json!({"conversation_id": c, "text": text, "profile_id": app.profile("chat")}))["id"].as_str().unwrap().to_string();
             app.wait(&c, &t).await;
             app.call("conversation_open", json!({"id": c}))["actions"].clone()
         }
     };
     let general = || app.call("general_memory", json!({})).as_array().unwrap().len();
     // Fechado e Code não alimentam a memória geral.
-    let a = say(app.conversation(&cofre), "guarda isso: tapioca", "projetos").await;
+    let a = say(app.conversation(&cofre), "guarda isso: tapioca").await;
     assert_eq!((a[0]["ok"].as_bool(), a[1]["ok"].as_bool(), general()), (Some(false), Some(true), 0), "{a}");
-    say(app.conversation(&aberto), "guarda isso", "code").await;
+    // O que é do Code fica guardado lá, e o projeto vai e volta sem perder nada.
+    let passa = |kind: &str| app.call("project_move", json!({"id": aberto["id"], "kind": kind}))["kind"].clone();
+    assert_eq!(passa("code"), "code");
+    say(app.conversation(&aberto), "guarda isso").await;
+    assert_eq!(passa("projeto"), "projeto");
     assert_eq!(general(), 0);
     let d = app.call("project_open", json!({"id": aberto["id"]}));
     assert_eq!((d["memory"]["status"].as_str(), d["code_memory"]["status"].as_str()), (Some(""), Some("status-secreto")));
     assert!(dir.path().join("projetos/Aberto/Memória do Code.md").exists());
     // Conversa solta: lembra do que foi dito em outra e não alcança o que é fechado.
     let chat = || app.call("chat_create", json!({"title": "papo"}))["conversation"]["id"].as_str().unwrap().to_string();
-    say(app.conversation(&aberto), "comi tapioca hoje", "projetos").await;
-    say(chat(), "guarda isso", "chat").await;
+    say(app.conversation(&aberto), "comi tapioca hoje").await;
+    say(chat(), "guarda isso").await;
     assert_eq!(general(), 1);
-    let a = say(chat(), "procura a comida", "chat").await;
+    let a = say(chat(), "procura a comida").await;
     assert_eq!((a[0]["detail"].as_str(), a[1]["ok"].as_bool()), (Some("1 achados"), Some(false)), "{a}");
     {
         let b = bodies.lock().unwrap();
@@ -1038,13 +1049,13 @@ async fn memoria_atravessa_as_conversas() {
     }
     // Pelo nome ele abre o fechado, e aí a conversa também se fecha.
     let c = chat();
-    let a = say(c.clone(), "procura no Cofre", "chat").await;
+    let a = say(c.clone(), "procura no Cofre").await;
     assert_eq!(a[1]["ok"], true, "{a}");
-    let a = say(c, "guarda isso", "chat").await;
+    let a = say(c, "guarda isso").await;
     assert_eq!((a.as_array().unwrap().iter().filter(|x| x["tool"] == "remember" && x["ok"] == true).count(), general()), (0, 1), "{a}");
     // A ideia vira workspace por conversa.
     let c = chat();
-    let a = say(c.clone(), "isso vira workspace", "chat").await;
+    let a = say(c.clone(), "isso vira workspace").await;
     assert_eq!((a[0]["ok"].as_bool(), a[1]["ok"].as_bool()), (Some(true), Some(true)), "{a}");
     let boot = app.call("boot", json!({}));
     let farol = boot["projects"].as_array().unwrap().iter().find(|p| p["name"] == "Farol").unwrap();
@@ -1052,9 +1063,11 @@ async fn memoria_atravessa_as_conversas() {
     // Abrir o projeto espera a pasta ficar em dia: a tarefa termina um instante antes disso.
     app.call("project_open", json!({"id": farol["id"]}));
     assert!(dir.path().join("projetos/Farol/Memória do projeto.md").exists());
-    let a = say(chat(), "manda pro code", "chat").await;
+    let a = say(chat(), "manda pro code").await;
     assert_eq!(a[0]["ok"], true, "{a}");
     let d = app.call("project_open", json!({"id": aberto["id"]}));
+    let kind = |id: &Value| app.call("boot", json!({}))["projects"].as_array().unwrap().iter().find(|p| p["id"] == *id).unwrap()["kind"].clone();
+    assert_eq!((kind(&aberto["id"]), kind(&farol["id"])), (json!("code"), json!("projeto")), "só muda de área o que ele mandou para o Code");
     assert!(d["tasks"].as_array().unwrap().iter().any(|t| t["area"] == "code" && t["request"] == "Crie o login."));
     // Reinstalar: a memória geral e o cadeado voltam da pasta.
     app.call("project_open", json!({"id": cofre["id"]}));

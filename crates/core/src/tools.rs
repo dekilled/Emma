@@ -48,11 +48,12 @@ pub fn defs(front: bool, area: &str, closed: bool) -> Vec<ToolDef> {
     if area == "chat" {
         all.push(ToolDef {
             name: "send_to_code",
-            description: "Manda um prompt para o Code de um workspace e ele começa lá, numa conversa nova. Só quando ele pedir ou concordar.",
+            description: "Manda um prompt para um workspace e o trabalho começa lá, numa conversa nova: no Code se o workspace é do Code, em Projetos se é de Projetos. Só quando ele pedir ou concordar.",
             schema: json!({"type": "object", "properties": {
                 "say": s("O que ele lê agora no chat: o que você mandou e para onde, em uma a três frases"),
                 "workspace": s("Nome do workspace, como aparece no contexto"),
-                "prompt": s("O pedido completo, com contexto, objetivo, arquivos envolvidos, limites e como saber que ficou pronto. Quem recebe não vê esta conversa")
+                "prompt": s("O pedido completo, com contexto, objetivo, arquivos envolvidos, limites e como saber que ficou pronto. Quem recebe não vê esta conversa"),
+                "code": {"type": "boolean", "description": "true só quando ele disser que é para ir ao Code: um workspace de Projetos passa a ser do Code"}
             }, "required": ["say", "workspace", "prompt"], "additionalProperties": false}),
         });
         all.push(ToolDef {
@@ -61,7 +62,8 @@ pub fn defs(front: bool, area: &str, closed: bool) -> Vec<ToolDef> {
             schema: json!({"type": "object", "properties": {
                 "say": s("O que ele lê agora no chat, em uma a três frases"),
                 "name": s("Nome curto do workspace, tirado da ideia ou escolhido por ele"),
-                "instructions": s("A ideia e os combinados que valem para o workspace inteiro, completos. Entram em todas as conversas dele")
+                "instructions": s("A ideia e os combinados que valem para o workspace inteiro, completos. Entram em todas as conversas dele"),
+                "code": {"type": "boolean", "description": "true só quando ele disser que é para ser um projeto do Code. Sem isso, nasce em Projetos"}
             }, "required": ["say", "name", "instructions"], "additionalProperties": false}),
         });
     }

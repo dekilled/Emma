@@ -5,9 +5,11 @@ Agente pessoal que roda dentro do app, no Android, no Windows e no Linux. Só o 
 ## O que esta versão faz
 
 - Três áreas, trocadas pelos pontinhos acima da mensagem (segurar, arrastar e soltar, ou tocar e escolher). A área muda a entrega, nunca o que a Emma pode fazer:
-  - **Chat**: conversa solta, fora de qualquer workspace, com um agente só. Entrega um zip. Analisa workspaces sem mexer neles, manda pedidos para o Code e vira workspace quando você pede.
+  - **Chat**: conversa solta, fora de qualquer workspace, com um agente só. Entrega um zip. Analisa workspaces sem mexer neles, manda pedidos para um projeto, no Code ou em Projetos, e vira workspace quando você pede.
   - **Projetos**: a Emma divide o pedido entre o mínimo de agentes, aceita ordem nova no meio, pausa e retoma. O app pronto chega como um cartão dela, "Abrir o app".
-  - **Code**: abre quantos agentes julgar necessários, e pedidos novos entram em fila, um de cada vez. Cada trabalho termina em um commit no git do projeto, com as diferenças na tela. O git é embutido, não precisa estar instalado.
+  - **Code**: abre quantos agentes julgar necessários, e pedidos novos entram na fila da conversa, um de cada vez. Um projeto pode ter várias conversas, uma para cada parte, trabalhando ao mesmo tempo. Cada trabalho termina em um commit no git do projeto, com as diferenças na tela. O git é embutido, não precisa estar instalado.
+- Projetos e Code têm cada um a própria lista. Os três pontinhos de um projeto passam ele de uma área para a outra, com pasta, conversas e memória.
+- Biblioteca com protótipos, textos, imagens e arquivos de todos os projetos, cada tipo com seu filtro.
 - Central, Projetos, Biblioteca, Configurações e Personalização (cor, estilo e cor dos botões, papel de parede, tema, fonte, tamanhos).
 - Voz: gravar áudio no botão do microfone e ouvir a Emma. Funciona sozinha com Venice, Gemini ou OpenAI cadastrados. Em Configurações, Voz, dá para usar uma voz própria do ElevenLabs ou do Fish Audio, escolhida na lista da conta, e ouvir por outro serviço. O áudio vira texto no serviço escolhido e não fica guardado.
 - Anexos pelo + da mensagem ou colando: a Emma vê imagens e PDFs, lê textos e pode levar o arquivo para dentro do app. Ficam na pasta Anexos do projeto, fora dos commits e do zip de entrega. Máximo de 20 MB cada.

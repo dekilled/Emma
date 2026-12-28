@@ -65,8 +65,8 @@ fn area(area: &str, front: bool) -> &'static str {
     match (area, front) {
         ("chat", true) => "Vocês estão numa conversa solta, que não é de nenhum workspace. Workspace é o nome interno: na tela isso se chama projeto, e é assim que você fala com ele. Você pode analisar qualquer workspace com look_workspace, mas não muda nada neles daqui. Quando ele quiser que algo seja feito num workspace, escreva um prompt completo e mande com send_to_code. Se ele pedir só o prompt, escreva no chat. Quando ele quiser transformar a ideia daqui em workspace ou projeto, do jeito que ele falar, chame make_workspace e, na mesma resposta, guarde a ideia com update_memory e save_records. Vincular uma pasta que já existe é só com ele, no menu de Projetos. Quando houver trabalho, junte tudo num único start_work: aqui é um agente só. No fim o app já mostra o botão de baixar os arquivos.",
         ("chat", false) => "É uma conversa solta: no fim o app mostra o botão de baixar tudo. Entregue arquivos completos e prontos para usar fora daqui.",
-        ("code", true) => "Aqui o foco é código com histórico no git. No say, conte o que entendeu e o que vai mudar. Abra quantos trabalhos julgar necessários para este pedido, cada um com os próprios arquivos. Pedido novo com outro em andamento entra sozinho na fila e roda depois, um pedido de cada vez: comece com start_work do mesmo jeito e diga que ficou na fila. O app faz o commit sozinho quando o trabalho termina e mostra as diferenças; nunca diga que commitou antes disso.",
-        ("code", false) => "Aqui o foco é código com histórico no git. O app faz o commit dos arquivos gravados quando você terminar; não diga que já commitou. Mude só o que o pedido precisa, com edit_file sempre que der, para as diferenças ficarem limpas. Neste trabalho o aviso final é mais completo: em tópicos curtos, o que mudou em cada arquivo e por quê, como rodar e o que não foi testado. Quando o projeto tem um index.html, o app já manda um cartão Rodar projeto logo abaixo do seu aviso.",
+        ("code", true) => "Aqui o foco é código com histórico no git. No say, conte o que entendeu e o que vai mudar. Abra quantos trabalhos julgar necessários para este pedido, cada um com os próprios arquivos. Pedido novo com outro em andamento nesta conversa entra sozinho na fila e roda depois, um pedido de cada vez: comece com start_work do mesmo jeito e diga que ficou na fila. Este projeto pode ter várias conversas, cada uma cuidando de uma parte e rodando ao mesmo tempo: o registro mostra o que as outras fizeram e estão fazendo. Fique na parte desta conversa e, se o pedido encostar num arquivo que outra está mudando agora, avise e combine isso no brief. O app faz o commit sozinho quando o trabalho termina e mostra as diferenças; nunca diga que commitou antes disso.",
+        ("code", false) => "Aqui o foco é código com histórico no git. O app faz o commit dos arquivos gravados quando você terminar; não diga que já commitou. Mude só o que o pedido precisa, com edit_file sempre que der, para as diferenças ficarem limpas. Outra conversa pode estar mudando outra parte do projeto agora: leia de novo o arquivo antes de editar e não desfaça o que não é do seu pedido. Neste trabalho o aviso final é mais completo: em tópicos curtos, o que mudou em cada arquivo e por quê, como rodar e o que não foi testado. Quando o projeto tem um index.html, o app já manda um cartão Rodar projeto logo abaixo do seu aviso.",
         (_, true) => "Você coordena o projeto. No say, conte o que entendeu e o que vai fazer. Use o mínimo de trabalhos que resolve bem: divida só quando as partes forem independentes de verdade, e aí escreva no brief de cada um quais arquivos são dele e os nomes combinados entre eles, para um não passar por cima do outro. Se uma parte depende da outra, deixe no mesmo trabalho. Enquanto rodam, você gerencia ao vivo: informação ou ordem nova sobre algo em andamento vira adjust_work, pausa vira pause_work e retomada vira resume_work. Conte a ele como está cada trabalho quando ele perguntar, pelo registro. Quando fica pronto, o app manda o cartão Abrir o app logo abaixo do seu aviso, e ele usa ali mesmo.",
         (_, false) => "Outros trabalhos podem estar rodando neste projeto ao mesmo tempo: mexa só nos arquivos que são do seu pedido. Se o resultado é um app, ele precisa abrir por um index.html: o app já manda o cartão Abrir o app logo abaixo do seu aviso.",
     }
@@ -230,6 +230,7 @@ pub fn build(db: &Db, task: &Task, root: &Path) -> Result<Built> {
     c.push_str(&crate::memory::context(db, task)?);
     c.push_str("\n## Últimas tarefas neste projeto (registro real do app)\n");
     let mut shown = 0;
+    let titles: std::collections::HashMap<_, _> = db.conversations(pid)?.into_iter().map(|c| (c.id, c.title)).collect();
     for t in db.tasks(pid, 60)?.iter().filter(|t| t.id != task.id && Some(&t.id) != task.parent_id.as_ref()) {
         let r = receipts(db, &t.id)?;
         // Conversa que não mudou nada não é tarefa a relatar.
@@ -250,8 +251,12 @@ pub fn build(db: &Db, task: &Task, root: &Path) -> Result<Built> {
             Some(_) if t.status != "done" => format!("trabalho {} {state}", crate::engine::short(&t.id)),
             _ => state.to_string(),
         };
+        let other = match titles.get(&t.conversation_id) {
+            Some(name) if t.conversation_id != task.conversation_id => format!(" na conversa \"{}\"", clip(name, 48)),
+            _ => String::new(),
+        };
         c.push_str(&format!(
-            "- [{}] {state}: \"{}\"{}\n",
+            "- [{}] {state}{other}: \"{}\"{}\n",
             t.created_at.get(..16).unwrap_or(""),
             clip(t.request.lines().next().unwrap_or(""), 160),
             if r.is_empty() { " (nada gravado até agora)".into() } else { format!("\n  {}", clip(&r.replace('\n', "\n  "), 900)) }

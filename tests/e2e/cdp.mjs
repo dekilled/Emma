@@ -184,6 +184,15 @@ try {
       await page.mouse.up();
     }
     await page.locator('.app[data-area="code"]').waitFor();
+    // O Code tem a própria lista; o projeto entra nela pelos três pontinhos em Projetos.
+    await page.getByText("Nenhum projeto no Code ainda").waitFor();
+    await page.getByLabel("Central", { exact: true }).click();
+    await page.getByRole("button", { name: "Projetos", exact: true }).click();
+    await page.getByLabel("Opções de O Farol").click();
+    await page.getByRole("button", { name: "Passar para o Code" }).click();
+    await shot("passar");
+    await page.locator(".moved").getByRole("button", { name: "Abrir" }).click();
+    await page.locator('.app[data-area="code"] .title strong', { hasText: "O Farol" }).waitFor();
     await send("faz um app contador azul");
     // No celular o cartão fica na aba Conversa: conferir antes de abrir as diferenças.
     await page.getByRole("button", { name: "Rodar projeto" }).last().waitFor();

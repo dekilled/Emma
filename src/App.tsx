@@ -1,4 +1,4 @@
-import { EllipsisVertical, FolderOpen, FolderPlus, History, LayoutGrid, Link2, MessageSquarePlus, PanelRight, Trash2, X } from "lucide-react";
+import { EllipsisVertical, FolderOpen, FolderPlus, History, LayoutGrid, Link2, MessageSquarePlus, PanelRight, Pencil, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Action, Boot, call, Conversation, filesHidden, ConversationData, keepAlive, onEvent, useDocuments, Project, ProjectData, Task } from "./api";
 import Chat from "./Chat";
@@ -9,12 +9,16 @@ import { loadLook, LookPage, Wallpaper } from "./look";
 import { Central, Library, Page, PageName, ProjectList } from "./Pages";
 import Panel from "./Panel";
 import Preview from "./Preview";
-import { LinkWorkspace, ProjectForm, Section, SECTIONS, Settings } from "./Settings";
-import { Confirm, useBack } from "./ui";
+import { LinkWorkspace, ProjectForm, ProjectMenu, Section, SECTIONS, Settings } from "./Settings";
+import { Confirm, Prompt, Sheet, useBack } from "./ui";
 
 export type Live = Record<string, { text?: string; activity?: string }>;
 type Opened = { project: Project; path: string };
-const kindOf = (a: Area) => (a === "chat" ? "chat" : "projeto");
+/** Cada projeto mora numa área só: os de Projetos e os do Code não se misturam. */
+const KIND = { chat: "chat", projetos: "projeto", code: "code" } as const;
+const HOME = { chat: "chat", projeto: "projetos", code: "code" } as const;
+/** Onde fica guardado o último aberto de cada tipo. */
+const LAST = { chat: "chat", projeto: "project", code: "code" } as const;
 
 export default function App() {
   const [boot, setBoot] = useState<Boot>();
@@ -28,10 +32,12 @@ export default function App() {
   const [chat, setChat] = useState<ConversationData>();
   const [live, setLive] = useState<Live>({});
   const [running, setRunning] = useState<Record<string, Task>>({});
-  const [view, setView] = useState<"menu" | "panel" | "project" | "link" | "more" | null>(null);
+  const [view, setView] = useState<"menu" | "panel" | "project" | "link" | "more" | "tile" | "diff" | null>(null);
   const [tab, setTab] = useState<"chat" | "files" | "diff">("chat");
   const [commit, setCommit] = useState<string>();
   const [editing, setEditing] = useState<Project>();
+  const [moved, setMoved] = useState<Project>();
+  const [naming, setNaming] = useState<Conversation>();
   const [ask, setAsk] = useState<{ text: string; yes: string; run: () => void }>();
   const [preview, setPreview] = useState<Opened>();
   const [reading, setReading] = useState<Opened>();
@@ -81,7 +87,7 @@ export default function App() {
       setData(undefined);
       setCommit(undefined);
       if (!p) return openConv(undefined, keepView);
-      localStorage.setItem(p.kind === "chat" ? "chat" : "project", p.id);
+      localStorage.setItem(LAST[p.kind], p.id);
       const d = await loadProject(p.id);
       const last = localStorage.getItem(`conv:${p.id}`) ?? localStorage.getItem("conv");
       if (ids.current.project === p.id) await openConv(d.conversations.find((c) => c.id === last) ?? d.conversations[0], keepView);
@@ -89,8 +95,17 @@ export default function App() {
     [loadProject, openConv],
   );
   const last = useCallback((b: Boot, a: Area) => {
-    const id = localStorage.getItem(a === "chat" ? "chat" : "project");
-    return b.projects.find((p) => p.id === id && p.kind === kindOf(a));
+    const id = localStorage.getItem(LAST[KIND[a]]);
+    return b.projects.find((p) => p.id === id && p.kind === KIND[a]);
+  }, []);
+
+  /** O projeto aberto mudou de tipo: a área acompanha, sem perder a conversa. */
+  const settle = useCallback((p: Project) => {
+    for (const k of Object.values(LAST)) if (localStorage.getItem(k) === p.id) localStorage.removeItem(k);
+    localStorage.setItem(LAST[p.kind], p.id);
+    localStorage.setItem("area", HOME[p.kind]);
+    setProject(p);
+    setArea(HOME[p.kind]);
   }, []);
 
   const start = useCallback(
@@ -102,7 +117,7 @@ export default function App() {
           const first = b.projects.find((p) => p.kind === "projeto");
           const a = (localStorage.getItem("area") as Area | null) ?? (first ? "projetos" : "chat");
           setArea(a);
-          return openProject(last(b, a) ?? (a === "chat" ? undefined : first), true);
+          return openProject(last(b, a) ?? (a === "projetos" ? first : undefined), true);
         })
         .catch(fail),
     [loadBoot, openProject, last, fail],
@@ -135,15 +150,9 @@ export default function App() {
         const add = (a: Action) => setChat((c) => (c && c.tasks.some((t) => t.id === a.task_id) ? { ...c, actions: [...c.actions, a] } : c));
         add(e.action);
       } else if (e.type === "project") {
-        // A conversa solta virou workspace: a tela vai junto, sem perder o lugar.
+        // Mudou de lugar: se está aberto, a tela vai junto.
         loadBoot().catch(fail);
-        localStorage.removeItem("chat");
-        if (e.project.id === project) {
-          localStorage.setItem("project", e.project.id);
-          localStorage.setItem("area", "projetos");
-          setProject(e.project);
-          setArea("projetos");
-        }
+        if (e.project.id === project) settle(e.project);
       } else if (e.type === "memory") {
         if (e.project_id === project) loadProject(project).catch(fail);
       } else {
@@ -166,14 +175,14 @@ export default function App() {
       }
     });
     return () => void off.then((f) => f());
-  }, [loadBoot, loadChat, loadProject, fail]);
+  }, [loadBoot, loadChat, loadProject, settle, fail]);
 
   // Quem arrastou sem querer precisa saber que a conversa não sumiu.
   useEffect(() => {
-    if (!left) return;
-    const t = setTimeout(() => setLeft(undefined), 12_000);
+    if (!left && !moved) return;
+    const t = setTimeout(() => { setLeft(undefined); setMoved(undefined); }, 12_000);
     return () => clearTimeout(t);
-  }, [left]);
+  }, [left, moved]);
 
   const works = Object.values(running);
   const busy = works.length;
@@ -186,12 +195,13 @@ export default function App() {
       if (!boot) return;
       setView(null);
       if (a === area && !page && a !== "chat") return setPage("list");
-      setLeft(kindOf(a) !== kindOf(area) && chat?.messages.length ? area : undefined);
+      setMoved(undefined);
+      setLeft(a !== area && chat?.messages.length ? area : undefined);
       setArea(a);
       setPage(null);
       setTab("chat");
       localStorage.setItem("area", a);
-      if (!project || project.kind !== kindOf(a)) openProject(last(boot, a)).catch(fail);
+      if (!project || project.kind !== KIND[a]) openProject(last(boot, a)).catch(fail);
     },
     [boot, area, page, project, chat, openProject, last, fail],
   );
@@ -199,13 +209,14 @@ export default function App() {
   const enter = useCallback(
     (p: Project) => {
       setLeft(undefined);
-      const a: Area = p.kind === "chat" ? "chat" : area === "code" ? "code" : "projetos";
-      setArea(a);
-      localStorage.setItem("area", a);
+      setMoved(undefined);
+      setArea(HOME[p.kind]);
+      localStorage.setItem("area", HOME[p.kind]);
       setPage(null);
+      setTab("chat");
       openProject(p).catch(fail);
     },
-    [area, openProject, fail],
+    [openProject, fail],
   );
   const show = (p: Project, path: string) => (/\.html?$/i.test(path) ? setPreview({ project: p, path }) : setReading({ project: p, path }));
 
@@ -233,7 +244,7 @@ export default function App() {
     ids.current.conv = c.id;
     const sent: string[] = [];
     for (const f of files) sent.push(await call<string>("attach", { project_id: p.id, name: f.name, base64: toB64(new Uint8Array(await f.arrayBuffer())) }));
-    const t = await call<Task>("send", { conversation_id: c.id, text, files: sent, profile_id, area });
+    const t = await call<Task>("send", { conversation_id: c.id, text, files: sent, profile_id });
     setRunning((r) => ({ ...r, [t.id]: t }));
     // A tarefa pode terminar antes desta resposta chegar; recarregar traz o estado real.
     await Promise.all([loadChat(c.id), loadProject(p.id)]);
@@ -269,17 +280,27 @@ export default function App() {
       },
     });
   }
-  /** Abre no Code o workspace para onde o Chat mandou um pedido. */
-  async function toCode(name: string) {
+  /** Passa para a outra área. Na lista, ele sai dela e um aviso leva até lá; aberto, a tela vai junto. */
+  async function move(p: Project) {
+    const inside = !shown && project?.id === p.id;
+    const q = await call<Project>("project_move", { id: p.id, kind: p.kind === "code" ? "projeto" : "code" });
+    setView(null);
+    if (inside) settle(q);
+    else {
+      if (project?.id === p.id) await openProject(undefined);
+      setLeft(undefined);
+      setMoved(q);
+    }
+    await loadBoot();
+  }
+  /** Abre o projeto para onde o Chat mandou um pedido, na conversa nova. */
+  async function toWork(name: string) {
     const b = await loadBoot();
     const p = b.projects.find((p) => p.kind !== "chat" && p.name === name);
     if (!p) return;
-    setArea("code");
-    localStorage.setItem("area", "code");
     localStorage.removeItem(`conv:${p.id}`);
     localStorage.removeItem("conv");
-    setTab("chat");
-    await openProject(p);
+    enter(p);
   }
 
   if (!boot) return <div className="splash">{error || "Abrindo o Lumna"}</div>;
@@ -289,11 +310,11 @@ export default function App() {
   const at = (p: Project) => boot.activity[p.id] ?? p.updated_at;
   const recent = [...boot.projects].sort((a, b) => at(b).localeCompare(at(a)));
   const chats = recent.filter((p) => p.kind === "chat");
-  const projects = recent.filter((p) => p.kind !== "chat");
+  const projects = recent.filter((p) => p.kind === KIND[area]);
   const nav = <Dots area={area} onPick={go} />;
   const back = () => setPage(null);
   const settings = (s?: Section) => { setSection(s); setPage("settings"); };
-  const here = works.filter((t) => t.project_id === project?.id && t.parent_id);
+  const here = works.filter((t) => t.project_id === project?.id && t.parent_id && (area !== "code" || t.conversation_id === conv?.id));
   const queued = here.filter((t) => t.status === "queued").length;
   const doing = here.length - queued;
   const status = [doing && (doing === 1 ? "1 trabalho rodando" : `${doing} trabalhos rodando`), queued && `${queued} na fila`].filter(Boolean).join(", ");
@@ -303,8 +324,8 @@ export default function App() {
     <Chat key={`${area === "code"}:${conv?.id ?? "new"}`} boot={boot} conv={conv} data={chat} live={live} onSend={send}
       onResume={(t, x) => call("task_resume", { id: t.id, extra_usd: x }).catch(fail)} onStop={(t) => call("task_stop", { id: t.id }).catch(fail)}
       onSettings={settings} area={area} project={project} info={data} nav={nav} onError={fail} reload={reload}
-      onCode={(w) => toCode(w).catch(fail)}
-      onCommit={(id) => { if (area !== "code") { setArea("code"); localStorage.setItem("area", "code"); } setCommit(id); setTab("diff"); }}
+      onCode={(w) => toWork(w).catch(fail)}
+      onCommit={(id) => { setCommit(id); if (area === "code") setTab("diff"); else setView("diff"); }}
       onOpen={(p) => project && show(project, p)} />
   );
 
@@ -333,7 +354,7 @@ export default function App() {
           </>
         ) : (
           <>
-            <button className="row all" onClick={() => { setView(null); setPage("list"); }}><FolderOpen /> Todos os projetos</button>
+            <button className="row all" onClick={() => { setView(null); setPage("list"); }}><FolderOpen /> {area === "code" ? "Projetos do Code" : "Todos os projetos"}</button>
             {project && (
               <>
                 <div className="side-head">
@@ -347,6 +368,7 @@ export default function App() {
                         {works.some((t) => t.conversation_id === c.id) && <span className="phases" role="img" aria-label="Trabalhando" />}
                         {c.title || "Nova conversa"}
                       </button>
+                      <button className="icon quiet" aria-label={`Renomear conversa ${c.title}`} title="Renomear" onClick={() => setNaming(c)}><Pencil /></button>
                       <button className="icon quiet" aria-label={`Tirar conversa ${c.title}`} onClick={() => removeConv(c)}><Trash2 /></button>
                     </div>
                   ))}
@@ -364,21 +386,34 @@ export default function App() {
             <button className="icon" aria-label="Fechar aviso" onClick={() => setError("")}><X /></button>
           </div>
         )}
-        {left && (
+        {left && !page && (
           <div className="moved" role="status">
             <span>Sua conversa continua <b>{WHERE[left]}</b>.</span>
             <button className="primary" onClick={() => go(left)}>Voltar</button>
             <button className="icon" aria-label="Fechar aviso" onClick={() => setLeft(undefined)}><X /></button>
           </div>
         )}
+        {moved && shown === "list" && (
+          <div className="moved low" role="status">
+            <span><b>{moved.name}</b> agora está {WHERE[HOME[moved.kind]]}.</span>
+            <button className="primary" onClick={() => enter(moved)}>Abrir</button>
+            <button className="icon" aria-label="Fechar aviso" onClick={() => setMoved(undefined)}><X /></button>
+          </div>
+        )}
         {shown === "central" && (
           <Central look={look} nav={nav} busy={!!recent[0] && working.has(recent[0].id)} last={recent[0] && { project: recent[0], at: at(recent[0]) }}
             onResume={() => enter(recent[0])}
             onGo={(to) => {
-              if (to === "chat" || to === "code") return go(to);
-              if (to === "list") { setArea("projetos"); localStorage.setItem("area", "projetos"); if (project?.kind === "chat") openProject(last(boot, "projetos")).catch(fail); }
+              if (to === "chat") return go(to);
+              setMoved(undefined);
               setSection(undefined);
-              setPage(to);
+              if (to !== "list" && to !== "code") return setPage(to);
+              const a = to === "code" ? "code" : "projetos";
+              setArea(a);
+              setTab("chat");
+              localStorage.setItem("area", a);
+              if (project?.kind !== KIND[a]) openProject(last(boot, a)).catch(fail);
+              setPage("list");
             }} />
         )}
         {shown === "list" && (
@@ -394,7 +429,7 @@ export default function App() {
                 )}
               </span>
             }>
-            <ProjectList projects={projects} activity={boot.activity} working={working} onOpen={enter} onRun={show} onError={fail}
+            <ProjectList code={area === "code"} onMenu={(p) => { setEditing(p); setView("tile"); }} projects={projects} activity={boot.activity} working={working} onOpen={enter} onRun={show} onError={fail}
               onNew={() => { setEditing(undefined); setView("project"); }} onLink={() => setView("link")} />
           </Page>
         )}
@@ -413,7 +448,7 @@ export default function App() {
                 <strong>{project?.name ?? "Nova conversa"}</strong>
                 {(status || area !== "chat") && <small>{status || conv?.title || "Nova conversa"}</small>}
               </button>
-              {area === "chat" && project && <button className="icon" aria-label="Nova conversa" title="Nova conversa" onClick={fresh}><MessageSquarePlus /></button>}
+              {project && <button className="icon" aria-label="Nova conversa" title="Nova conversa" onClick={fresh}><MessageSquarePlus /></button>}
               <button className="icon only-small" aria-label="Conversas" title="Conversas" onClick={() => setView("menu")}><History /></button>
               {project && (area !== "chat" || !!data?.files.length) && <button className="icon" aria-label="Memória e arquivos" title="Memória e arquivos" onClick={() => setView(view === "panel" ? null : "panel")}><PanelRight /></button>}
             </header>
@@ -440,10 +475,27 @@ export default function App() {
       )}
       {view && <div className="scrim" onClick={() => setView(null)} />}
       {view === "project" && (
-        <ProjectForm project={editing} onClose={() => setView(null)} onDelete={editing && (() => removeProject(editing))}
-          onSaved={async (p) => { await loadBoot(); setView(null); if (editing) setProject(p); else enter(p); }} />
+        <ProjectForm project={editing} kind={KIND[area]} onMove={editing && (() => move(editing).catch(fail))} onClose={() => setView(null)} onDelete={editing && (() => removeProject(editing))}
+          onSaved={async (p) => { await loadBoot(); setView(null); if (!editing) enter(p); else if (p.id === project?.id) setProject(p); }} />
       )}
-      {view === "link" && <LinkWorkspace onClose={() => setView(null)} onSaved={async (p) => { await loadBoot(); setView(null); enter(p); }} />}
+      {view === "link" && <LinkWorkspace kind={KIND[area]} onClose={() => setView(null)} onSaved={async (p) => { await loadBoot(); setView(null); enter(p); }} />}
+      {view === "tile" && editing && (
+        <ProjectMenu project={editing} onClose={() => setView(null)} onOpen={() => { setView(null); enter(editing); }} onMove={() => move(editing).catch(fail)}
+          onEdit={() => setView("project")} onDelete={() => { setView(null); removeProject(editing); }} />
+      )}
+      {view === "diff" && project && (
+        <Sheet title="O que mudou" onClose={() => setView(null)}>
+          <Git project={project} version={data} pick={commit} onPick={setCommit} onOpen={(p) => { setView(null); setReading({ project, path: p }); }} onError={fail} />
+        </Sheet>
+      )}
+      {naming && (
+        <Prompt title="Nome da conversa" value={naming.title} yes="Salvar nome" onNo={() => setNaming(undefined)}
+          onYes={(title) => {
+            const c = naming;
+            setNaming(undefined);
+            call<Conversation>("conversation_rename", { id: c.id, title }).then((n) => { if (conv?.id === n.id) setConv(n); return reloadProject(); }).catch(fail);
+          }} />
+      )}
       {reading && (
         <OpenFile project={reading.project} path={reading.path} reload={reloadProject} onError={fail} onClose={() => setReading(undefined)} />
       )}
@@ -451,7 +503,7 @@ export default function App() {
         <Preview project={preview.project} path={preview.path} onClose={() => setPreview(undefined)}
           onFix={async (t) => {
             const p = preview.project;
-            if (p.id !== project?.id) { setPage(null); setArea(p.kind === "chat" ? "chat" : "projetos"); await openProject(p); }
+            if (p.id !== project?.id) { setPage(null); setArea(HOME[p.kind]); localStorage.setItem("area", HOME[p.kind]); await openProject(p); }
             await send(t, conv?.profile_id ?? boot.profiles[0].id, [], p);
           }} />
       )}

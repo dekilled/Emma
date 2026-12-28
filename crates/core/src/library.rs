@@ -1,6 +1,6 @@
 //! Biblioteca: tudo que existe nos projetos e nas conversas, em uma lista só.
 
-use crate::{files, keys, mirror, Engine, Result};
+use crate::{files, keys, media, mirror, Engine, Result};
 use serde::Serialize;
 
 const MAX: usize = 400;
@@ -10,7 +10,7 @@ pub struct Item {
     pub project_id: String,
     pub project: String,
     pub path: String,
-    /// app, texto ou arquivo
+    /// app, texto, imagem ou arquivo
     pub kind: &'static str,
     pub title: String,
     /// Começo do texto, para a miniatura.
@@ -37,8 +37,10 @@ pub fn list(e: &Engine) -> Result<Vec<Item>> {
             let (low, name) = (lower(&f.path), f.path.rsplit('/').next().unwrap_or(&f.path));
             let app = low.strip_suffix("index.html").is_some_and(outer);
             let text = [".md", ".markdown", ".txt"].iter().any(|x| low.ends_with(x));
+            // O que ele anexou é dele, mesmo quando o projeto inteiro é um app.
+            let sent = f.path.starts_with(&format!("{}/", media::DIR));
             // Texto solto ao lado de um app na raiz do projeto ainda é um texto dele.
-            if !app && apps.iter().any(|a| low.starts_with(a.as_str())) && !(text && apps.iter().all(|a| a.is_empty())) {
+            if !app && !sent && apps.iter().any(|a| low.starts_with(a.as_str())) && !(text && apps.iter().all(|a| a.is_empty())) {
                 continue;
             }
             let meta = std::fs::metadata(root.join(&f.path));
@@ -52,7 +54,7 @@ pub fn list(e: &Engine) -> Result<Vec<Item>> {
                 project_id: p.id.clone(),
                 project: p.name.clone(),
                 path: f.path.clone(),
-                kind: if app { "app" } else if text { "texto" } else { "arquivo" },
+                kind: if app { "app" } else if text { "texto" } else if media::is_image(&low) { "imagem" } else { "arquivo" },
                 title,
                 excerpt: String::new(),
                 size: f.size,
