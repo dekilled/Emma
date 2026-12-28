@@ -1032,3 +1032,73 @@ async fn memoria_atravessa_as_conversas() {
     let d = app.call("project_open", json!({"id": aberto["id"]}));
     assert_eq!(d["code_memory"]["status"], "status-secreto");
 }
+
+/// Anexo: ela vê a imagem na conversa e no trabalho, lê o texto e leva a imagem para o app.
+#[tokio::test(flavor = "multi_thread")]
+async fn anexo_chega_ao_modelo_e_vai_para_o_app() {
+    let (url, bodies) = server(|_, body| {
+        let last = last_user(body);
+        if last.contains("tool_result") {
+            return if last.contains("logo abaixo") {
+                claude("", &[("copy_file", json!({"from": "Anexos/foto.png", "to": "app/foto.png"})), ("update_memory", json!({"status": "ok"}))])
+            } else {
+                claude("Pronto.", &[])
+            };
+        }
+        if is_front(body) {
+            return claude("", &[("start_work", json!({"say": "Vou usar essa foto.", "title": "Pôr a foto", "brief": "use a foto"}))]);
+        }
+        claude("", &[("read_file", json!({"path": "Anexos/foto.png"}))])
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup(&url);
+    let p = app.call("project_create", json!({"name": "Fotos"}));
+    let c = app.conversation(&p);
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let b64 = |t: &str| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, t);
+    let foto = app.call("attach", json!({"project_id": p["id"], "name": "foto.png", "base64": png}));
+    let nota = app.call("attach", json!({"project_id": p["id"], "name": "nota.txt", "base64": b64("a cor é turquesa")}));
+    assert_eq!((foto.as_str(), nota.as_str()), (Some("Anexos/foto.png"), Some("Anexos/nota.txt")));
+    let front = app.call("send", json!({"conversation_id": c, "text": "", "files": [foto, nota], "profile_id": app.profile("chat")}))["id"].as_str().unwrap().to_string();
+    assert_eq!(app.wait(&c, &front).await["status"], "done");
+    let d = app.call("conversation_open", json!({"id": c}));
+    let w = d["tasks"].as_array().unwrap().iter().find(|t| t["parent_id"] == front.as_str()).unwrap()["id"].as_str().unwrap().to_string();
+    let end = app.wait(&c, &w).await;
+    assert_eq!(end["status"], "done", "{end}");
+    assert_eq!(d["messages"][0]["text"], "[Anexo: Anexos/foto.png]\n[Anexo: Anexos/nota.txt]");
+    let saved = std::fs::read(dir.path().join("projetos/Fotos/app/foto.png")).unwrap();
+    assert_eq!(saved, base64::Engine::decode(&base64::engine::general_purpose::STANDARD, png).unwrap());
+    let b = bodies.lock().unwrap();
+    let images = |v: &Value| v.to_string().matches("\"media_type\":\"image/png\"").count();
+    assert_eq!((images(&b[0]), b[0].to_string().contains("turquesa")), (1, true));
+    // O trabalho recebe a foto pela conversa e de novo ao pedir para abrir o arquivo.
+    let work: Vec<_> = b.iter().filter(|x| !is_front(x)).collect();
+    assert!(!b.iter().any(|x| x.to_string().contains("não abriu")));
+    assert_eq!((images(work[0]), images(work[1])), (1, 2));
+    assert!(work[1]["messages"].as_array().unwrap().last().unwrap().to_string().contains("\"type\":\"image\""));
+    // O zip limpo leva a cópia do app, não a pasta de anexos.
+    let z = app.call("project_export", json!({"id": p["id"], "clean": true}));
+    let z = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, z.as_str().unwrap()).unwrap();
+    let z = zip::ZipArchive::new(std::io::Cursor::new(z)).unwrap();
+    assert_eq!(z.file_names().collect::<Vec<_>>(), ["app/foto.png"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn anexo_no_protocolo_compativel() {
+    let (url, bodies) = server(|_, _| R::Sse(vec![json!({"choices": [{"delta": {"content": "É vermelho."}, "finish_reason": "stop"}]})])).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup_openai(&url);
+    let p = app.call("project_create", json!({"name": "Fotos"}));
+    let c = app.conversation(&p);
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let foto = app.call("attach", json!({"project_id": p["id"], "name": "foto.png", "base64": png}));
+    let t = app.call("send", json!({"conversation_id": c, "text": "que cor é essa?", "files": [foto], "profile_id": app.profile("chat")}))["id"].as_str().unwrap().to_string();
+    assert_eq!(app.wait(&c, &t).await["status"], "done");
+    let b = bodies.lock().unwrap();
+    let last = b[0]["messages"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["content"][1]["image_url"]["url"], format!("data:image/png;base64,{png}"));
+    assert!(last["content"][2]["text"].as_str().unwrap().contains("que cor é essa?"));
+}

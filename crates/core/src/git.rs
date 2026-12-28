@@ -3,7 +3,7 @@
 //! O app só entra no commit com o que o trabalho gravou: o que a pessoa mudou por conta própria
 //! fica à espera do pedido dela.
 
-use crate::{err, files, keys, mirror, Error, Result};
+use crate::{err, files, keys, media, mirror, Error, Result};
 use git2::{Diff, DiffOptions, IndexAddOption, Repository, RepositoryInitOptions, Signature, Status, StatusOptions};
 use serde::Serialize;
 use std::path::Path;
@@ -67,7 +67,7 @@ pub fn ensure(root: &Path) -> Result<()> {
     c.set_bool(OURS, true)?;
     c.set_bool("core.filemode", false)?;
     c.set_bool("core.autocrlf", false)?;
-    let skip = format!("/{}/\n/{}/\n/{}\n/{}\n.lumna-tmp-*\nnode_modules/\ntarget/\n", files::INTERNAL, mirror::RECORDS_DIR, mirror::MEMORY_FILE, mirror::CODE_FILE);
+    let skip = format!("/{}/\n/{}/\n/{}/\n/{}\n/{}\n.lumna-tmp-*\nnode_modules/\ntarget/\n", files::INTERNAL, media::DIR, mirror::RECORDS_DIR, mirror::MEMORY_FILE, mirror::CODE_FILE);
     let info = repo.path().join("info");
     std::fs::create_dir_all(&info)?;
     std::fs::write(info.join("exclude"), skip)?;

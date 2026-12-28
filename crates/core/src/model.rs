@@ -145,6 +145,8 @@ pub struct CallResult {
     pub id: String,
     pub content: String,
     pub is_error: bool,
+    #[serde(default)]
+    pub media: Vec<String>,
 }
 
 /// Mensagem neutra entre provedores. Dentro de uma tarefa a lista só cresce:
@@ -156,6 +158,9 @@ pub enum Msg {
         blocks: Vec<String>,
         #[serde(default)]
         cache: bool,
+        /// Imagens e PDFs que vão junto, pelo caminho na pasta do projeto.
+        #[serde(default)]
+        media: Vec<String>,
     },
     Assistant {
         text: String,
@@ -171,7 +176,7 @@ pub enum Msg {
 
 impl Msg {
     pub fn user(text: impl Into<String>) -> Self {
-        Msg::User { blocks: vec![text.into()], cache: false }
+        Msg::User { blocks: vec![text.into()], cache: false, media: vec![] }
     }
 }
 

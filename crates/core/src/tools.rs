@@ -2,7 +2,7 @@
 
 use crate::db::{new_id, Db};
 use crate::model::*;
-use crate::{err, files, keys, memory, mirror, Result};
+use crate::{err, files, keys, media, memory, mirror, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -98,7 +98,7 @@ fn base_defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "read_file",
-            description: "Lê um arquivo de texto do projeto. Leia antes de continuar, revisar ou depender de um arquivo que não esteja no contexto.",
+            description: "Lê um arquivo de texto do projeto, ou mostra uma imagem ou um PDF. Leia antes de continuar, revisar ou depender de um arquivo que não esteja no contexto.",
             schema: obj(json!({"path": s("Caminho relativo à pasta do projeto"), "offset": {"type": "integer", "description": "Caractere inicial, para continuar um arquivo longo"}}), json!(["path"])),
         },
         ToolDef {
@@ -115,6 +115,11 @@ fn base_defs() -> Vec<ToolDef> {
             name: "edit_file",
             description: "Troca um trecho exato de um arquivo existente. O trecho precisa aparecer uma única vez.",
             schema: obj(json!({"path": s("Caminho relativo"), "old_text": s("Trecho exato atual"), "new_text": s("Trecho novo")}), json!(["path", "old_text", "new_text"])),
+        },
+        ToolDef {
+            name: "copy_file",
+            description: "Copia um arquivo do projeto para outro lugar dele, sem abrir. Serve para levar um anexo, como uma imagem, para dentro da pasta do app.",
+            schema: obj(json!({"from": s("Caminho relativo atual"), "to": s("Caminho relativo da cópia, com nome e extensão")}), json!(["from", "to"])),
         },
         ToolDef {
             name: "update_memory",
@@ -161,7 +166,7 @@ fn base_defs() -> Vec<ToolDef> {
 }
 
 pub fn is_write(tool: &str) -> bool {
-    matches!(tool, "write_file" | "edit_file")
+    matches!(tool, "write_file" | "edit_file" | "copy_file")
 }
 pub fn changes_something(tool: &str) -> bool {
     is_write(tool) || matches!(tool, "update_memory" | "save_records" | "remember")
@@ -194,7 +199,7 @@ fn parse<T: for<'de> Deserialize<'de>>(v: &Value) -> Result<T> {
 }
 
 pub fn target_of(input: &Value) -> String {
-    input.get("path").or_else(|| input.get("query")).or_else(|| input.get("workspace")).and_then(Value::as_str).unwrap_or("").to_string()
+    input.get("path").or_else(|| input.get("to")).or_else(|| input.get("query")).or_else(|| input.get("workspace")).and_then(Value::as_str).unwrap_or("").to_string()
 }
 
 pub fn run(env: &mut Env, call: &Call) -> Result<Outcome> {
@@ -217,6 +222,10 @@ pub fn run(env: &mut Env, call: &Call) -> Result<Outcome> {
                 offset: usize,
             }
             let i: In = parse(&call.input)?;
+            if media::is(env.root, &i.path) {
+                // O motor junta a imagem a esta resposta.
+                return Ok(Outcome { content: format!("{} está logo abaixo.", i.path), detail: "aberto para ver".into(), target: i.path });
+            }
             let text = files::read_text(env.root, &i.path)?;
             if keys::holds_key(&text) {
                 env.unread_base.remove(&norm(&i.path));
@@ -289,6 +298,19 @@ pub fn run(env: &mut Env, call: &Call) -> Result<Outcome> {
             let n = files::write_bytes(env.root, &i.path, text.replacen(&i.old_text, &i.new_text, 1).as_bytes())?;
             let detail = format!("Editado: {n} bytes, conferido no disco");
             Ok(Outcome { content: format!("{}: {detail}", i.path), target: i.path, detail })
+        }
+        "copy_file" => {
+            #[derive(Deserialize)]
+            struct In {
+                from: String,
+                to: String,
+            }
+            let i: In = parse(&call.input)?;
+            not_mirror(&i.to)?;
+            must_read_base(env, &i.to)?;
+            let n = media::copy(env.root, &i.from, &i.to)?;
+            let detail = format!("Copiado de {}: {n} bytes, conferido no disco", i.from);
+            Ok(Outcome { content: format!("{}: {detail}", i.to), target: i.to, detail })
         }
         "update_memory" => {
             #[derive(Deserialize)]

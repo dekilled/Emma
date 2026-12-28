@@ -6,11 +6,38 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::sync::OnceLock;
 
+fn shown(req: &Request, media: &[String]) -> Vec<Value> {
+    let text = |t: String| json!({"type": "text", "text": t});
+    let mut out = vec![];
+    for p in media {
+        let Some(m) = req.media.get(p) else {
+            out.push(text(format!("[O anexo {p} não abriu.]")));
+            continue;
+        };
+        let url = format!("data:{};base64,{}", m.mime, m.base64);
+        if m.mime != "application/pdf" {
+            out.push(text(format!("Anexo {p}:")));
+            out.push(json!({"type": "image_url", "image_url": {"url": url}}));
+        } else if req.base_url.contains("api.openai.com") {
+            out.push(text(format!("Anexo {p}:")));
+            out.push(json!({"type": "file", "file": {"filename": p, "file_data": url}}));
+        } else {
+            out.push(text(format!("[O anexo {p} é um PDF, e por este provedor você não consegue abrir. Diga isso a ele.]")));
+        }
+    }
+    out
+}
+
 fn body(req: &Request) -> Value {
     let mut msgs = vec![json!({"role": "system", "content": req.system})];
     for m in req.messages {
         match m {
-            Msg::User { blocks, .. } => msgs.push(json!({"role": "user", "content": blocks.join("\n\n")})),
+            Msg::User { blocks, media, .. } if media.is_empty() => msgs.push(json!({"role": "user", "content": blocks.join("\n\n")})),
+            Msg::User { blocks, media, .. } => {
+                let mut c = shown(req, media);
+                c.push(json!({"type": "text", "text": blocks.join("\n\n")}));
+                msgs.push(json!({"role": "user", "content": c}));
+            }
             Msg::Assistant { text, calls, .. } => {
                 let mut o = json!({"role": "assistant", "content": text});
                 if !calls.is_empty() {
@@ -25,6 +52,11 @@ fn body(req: &Request) -> Value {
                 for r in results {
                     let content = if r.is_error { format!("ERRO: {}", r.content) } else { r.content.clone() };
                     msgs.push(json!({"role": "tool", "tool_call_id": r.id, "content": content}));
+                }
+                // Neste protocolo resultado de ferramenta é só texto; a imagem vem na mensagem seguinte.
+                let media: Vec<_> = results.iter().flat_map(|r| r.media.clone()).collect();
+                if !media.is_empty() {
+                    msgs.push(json!({"role": "user", "content": shown(req, &media)}));
                 }
             }
         }

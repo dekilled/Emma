@@ -6,7 +6,7 @@ use crate::gate::{self, Facts, Rule};
 use crate::model::*;
 use crate::provider::{self, Delta, Failure, Request, Stop};
 use crate::secrets::SecretStore;
-use crate::{context, err, files, git, memory, mirror, tools, Error, Result};
+use crate::{context, err, files, git, media, memory, mirror, tools, Error, Result};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -69,6 +69,8 @@ enum End {
 pub struct Start<'a> {
     pub conversation_id: &'a str,
     pub text: &'a str,
+    /// Anexos já guardados na pasta do projeto.
+    pub files: &'a [String],
     pub profile_id: &'a str,
     /// chat, projetos ou code. Uma conversa solta é sempre da área Chat.
     pub area: &'a str,
@@ -275,7 +277,7 @@ impl Engine {
     }
 
     pub fn start(self: &Arc<Self>, s: Start) -> Result<Task> {
-        let text = s.text.trim();
+        let text = &media::mark(s.text, s.files);
         if text.is_empty() {
             return err("Escreva uma mensagem.");
         }
@@ -316,7 +318,11 @@ impl Engine {
         self.add(&task, &profile, &project, &root)?;
         self.db.add_message(&conv.id, &task.id, "user", text)?;
         self.db.add_message(&conv.id, &task.id, "assistant", "")?;
-        let title = if conv.title.is_empty() { text.chars().take(48).collect() } else { conv.title };
+        let first = match s.text.trim() {
+            "" => s.files[0].rsplit('/').next().unwrap_or(""),
+            t => t,
+        };
+        let title = if conv.title.is_empty() { first.chars().take(48).collect() } else { conv.title };
         self.db.save_conversation(&conv.id, &project.id, &title, &profile.id)?;
         self.spawn(task.id.clone());
         self.db.task(&task.id)
@@ -407,7 +413,9 @@ impl Engine {
             let prompt = get("prompt")?;
             let profile = self.db.profiles()?.into_iter().find(|p| p.key == "code").map_or(task.profile_id.clone(), |p| p.id);
             let c = self.db.save_conversation(&new_id(), &p.id, "", &profile)?;
-            let sent = self.start(Start { conversation_id: &c.id, text: prompt, profile_id: &profile, area: "code" });
+            // O que ele anexou neste pedido vai junto.
+            let sent = media::send(&self.root(&task.project_id)?, &self.root(&p.id)?, &media::paths(&task.request))
+                .and_then(|files| self.start(Start { conversation_id: &c.id, text: prompt, files: &files, profile_id: &profile, area: "code" }));
             let sent = match sent {
                 Ok(t) => t,
                 Err(e) => {
@@ -439,14 +447,14 @@ impl Engine {
             self.speak(&task.id, shown, say)?;
             (w.request.lines().next().unwrap_or("").to_string(), detail.to_string())
         } else {
-            let (code, note) = (get("work")?, get("note")?);
+            let (code, note) = (get("work")?, media::mark(get("note")?, &media::paths(&task.request)));
             let running = self.db.open_works(&task.project_id)?;
             let Some(w) = running.iter().find(|w| short(&w.id) == code) else {
                 return err(format!("O trabalho {code} não está rodando. Se ainda for preciso, comece outro com start_work."));
             };
             match self.notes.lock().unwrap().get_mut(&w.id) {
                 _ if w.status == "queued" => self.db.set_request(&w.id, &format!("{}\n\nDepois ele acrescentou: {note}", w.request))?,
-                Some(n) => n.push(note.into()),
+                Some(n) => n.push(note.clone()),
                 None => return err(format!("O trabalho {code} acabou de terminar. Comece outro com start_work.")),
             }
             self.speak(&task.id, shown, say)?;
@@ -668,6 +676,7 @@ impl Engine {
                         id: c.id.clone(),
                         content: "O app parou antes de confirmar esta ação. Confira com read_file ou list_files se ela aconteceu antes de repetir.".into(),
                         is_error: true,
+                        media: vec![],
                     })
                     .collect();
                 self.push(id, &mut msgs, Msg::Results { results })?;
@@ -680,6 +689,9 @@ impl Engine {
         let mut cuts = 0;
         // (caracteres enviados, tokens de entrada) da última volta, para prever o custo da próxima.
         let mut last: Option<(usize, i64)> = None;
+
+        // Imagens e PDFs já lidos do disco nesta tarefa, e os que não abriram.
+        let (mut open, mut failed) = (HashMap::new(), HashSet::new());
 
         for _ in 0..MAX_TURNS {
             if cancel.is_cancelled() {
@@ -696,6 +708,17 @@ impl Engine {
                     )))
                 }
             };
+
+            for p in msgs.iter().flat_map(media_of) {
+                if open.contains_key(p) || failed.contains(p) {
+                    continue;
+                }
+                let (dir, path) = (root.clone(), p.clone());
+                match self.rt.spawn_blocking(move || media::load(&dir, &path, media::SIDE)).await {
+                    Ok(Ok(m)) => { open.insert(p.clone(), m); }
+                    _ => { failed.insert(p.clone()); }
+                }
+            }
 
             // O trabalho mostra só o aviso final; a conversa vai somando o que ela diz.
             let before = if front { shown.clone() } else { String::new() };
@@ -721,6 +744,7 @@ impl Engine {
                         effort,
                         system: &system,
                         messages: &msgs,
+                        media: &open,
                         tools: &defs,
                         max_tokens,
                         idle,
@@ -796,7 +820,7 @@ impl Engine {
                             };
                             let action = self.db.add_action(id, &call.name, &target, ok, &detail)?;
                             self.sink.emit(Event::Action { action });
-                            results.push(CallResult { id: call.id.clone(), content: detail, is_error: !ok });
+                            results.push(CallResult { id: call.id.clone(), content: detail, is_error: !ok, media: vec![] });
                             continue;
                         }
                         let _one = lock.lock().await;
@@ -810,7 +834,8 @@ impl Engine {
                         if ok && tools::changes_something(&call.name) {
                             self.sink.emit(Event::Memory { project_id: task.project_id.clone() });
                         }
-                        results.push(CallResult { id: call.id.clone(), content: self.hide_keys(content)?, is_error: !ok });
+                        let seen = if ok && call.name == "read_file" && media::is(&root, &target) { vec![target] } else { vec![] };
+                        results.push(CallResult { id: call.id.clone(), content: self.hide_keys(content)?, is_error: !ok, media: seen });
                     }
                     let spoke = results.iter().all(|r| !r.is_error)
                         && reply.calls.iter().any(|c| tools::manages(&c.name))
@@ -921,8 +946,16 @@ impl Engine {
     }
 }
 
+fn media_of(m: &Msg) -> Vec<&String> {
+    match m {
+        Msg::User { media, .. } => media.iter().collect(),
+        Msg::Results { results } => results.iter().flat_map(|r| &r.media).collect(),
+        Msg::Assistant { .. } => vec![],
+    }
+}
+
 fn note_msg(note: &str) -> Msg {
-    Msg::user(format!("[Recado dele, durante o trabalho] {note}"))
+    Msg::User { blocks: vec![format!("[Recado dele, durante o trabalho] {note}")], cache: false, media: media::paths(note) }
 }
 
 /// Primeiro nome de pasta livre: "Nome", "Nome 2", "Nome 3"...
@@ -940,6 +973,7 @@ fn preparing(tool: &str) -> &'static str {
     match tool {
         "write_file" => "Escrevendo arquivo",
         "edit_file" => "Editando arquivo",
+        "copy_file" => "Copiando arquivo",
         "read_file" => "Lendo arquivo",
         "list_files" => "Olhando a pasta",
         "update_memory" => "Atualizando a memória",

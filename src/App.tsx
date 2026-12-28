@@ -1,9 +1,9 @@
 import { EllipsisVertical, FolderOpen, FolderPlus, History, LayoutGrid, Link2, MessageSquarePlus, PanelRight, Play, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Action, Boot, call, Conversation, filesHidden, ConversationData, keepAlive, onEvent, useDocuments, Project, ProjectData, Task, usd } from "./api";
-import Chat from "./Chat";
+import Chat, { siteOf } from "./Chat";
 import Dots, { Area } from "./Dots";
-import Files, { OpenFile } from "./Files";
+import Files, { OpenFile, toB64 } from "./Files";
 import Git from "./Git";
 import { loadLook, LookPage, Wallpaper } from "./look";
 import { Central, Library, Page, PageName, ProjectList } from "./Pages";
@@ -207,10 +207,10 @@ export default function App() {
   }
   const fresh = () => (area === "chat" ? openProject(undefined) : newConv().then(() => {})).catch(fail);
 
-  async function send(text: string, profile_id: string, to = project) {
+  async function send(text: string, profile_id: string, files: File[] = [], to = project) {
     let p = to, c = to && to.id === project?.id ? conv : undefined;
     if (!p) {
-      const made = await call<{ project: Project; conversation: Conversation }>("chat_create", { title: text });
+      const made = await call<{ project: Project; conversation: Conversation }>("chat_create", { title: text || files[0].name });
       [p, c] = [made.project, made.conversation];
       ids.current = { project: p.id, conv: c.id };
       setProject(p);
@@ -220,11 +220,13 @@ export default function App() {
     } else if (!c) c = await call<Conversation>("conversation_create", { project_id: p.id, profile_id });
     if (!c) return;
     ids.current.conv = c.id;
-    const t = await call<Task>("send", { conversation_id: c.id, text, profile_id, area });
+    const sent: string[] = [];
+    for (const f of files) sent.push(await call<string>("attach", { project_id: p.id, name: f.name, base64: toB64(new Uint8Array(await f.arrayBuffer())) }));
+    const t = await call<Task>("send", { conversation_id: c.id, text, files: sent, profile_id, area });
     setRunning((r) => ({ ...r, [t.id]: t }));
     // A tarefa pode terminar antes desta resposta chegar; recarregar traz o estado real.
     await Promise.all([loadChat(c.id), loadProject(p.id)]);
-    setConv({ ...c, profile_id, title: c.title || text.slice(0, 48) });
+    setConv({ ...c, profile_id, title: c.title || (text || files[0].name).slice(0, 48) });
     const now = await call<ConversationData>("conversation_open", { id: c.id });
     if (now.tasks.find((x) => x.id === t.id)?.status !== "running") {
       setRunning(({ [t.id]: _, ...rest }) => rest);
@@ -269,8 +271,7 @@ export default function App() {
     await openProject(p);
   }
 
-  // O app do projeto é o index.html mais perto da raiz.
-  const site = data?.files.map((f) => f.path).filter((p) => /(^|\/)index\.html$/i.test(p)).sort((a, b) => a.split("/").length - b.split("/").length)[0];
+  const site = data && siteOf(data.files.map((f) => f.path));
 
   if (!boot) return <div className="splash">{error || "Abrindo o Lumna"}</div>;
 
@@ -296,8 +297,8 @@ export default function App() {
       onCode={(w) => toCode(w).catch(fail)}
       onCommit={(id) => { if (area !== "code") { setArea("code"); localStorage.setItem("area", "code"); } setCommit(id); setTab("diff"); }}
       onOpen={(p) => project && show(project, p)}
-      bar={project && site && area !== "chat" && (
-        <div className="run"><button className="primary" onClick={() => setPreview({ project, path: site })}><Play /> {area === "code" ? "Rodar projeto" : "Executar projeto"}</button></div>
+      bar={project && site && area === "projetos" && (
+        <div className="run"><button className="primary" onClick={() => setPreview({ project, path: site })}><Play /> Executar projeto</button></div>
       )} />
   );
 
@@ -439,7 +440,7 @@ export default function App() {
           onFix={async (t) => {
             const p = preview.project;
             if (p.id !== project?.id) { setPage(null); setArea(p.kind === "chat" ? "chat" : "projetos"); await openProject(p); }
-            await send(t, conv?.profile_id ?? boot.profiles[0].id, p);
+            await send(t, conv?.profile_id ?? boot.profiles[0].id, [], p);
           }} />
       )}
       {ask && <Confirm text={ask.text} yes={ask.yes} onNo={() => setAsk(undefined)} onYes={async () => { const r = ask.run; setAsk(undefined); try { await r(); } catch (e) { fail(e); } }} />}

@@ -211,7 +211,7 @@ pub fn export_zip(root: &Path, clean: bool) -> Result<Vec<u8>> {
     let mut w = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
     let opt = zip::write::SimpleFileOptions::default();
     let zerr = |e: zip::result::ZipError| crate::Error(format!("Erro ao criar o zip: {e}"));
-    for f in list(root)?.iter().filter(|f| !clean || !crate::mirror::is_mirror(&f.path)) {
+    for f in list(root)?.iter().filter(|f| !clean || !(crate::mirror::is_mirror(&f.path) || f.path.starts_with(&format!("{}/", crate::media::DIR)))) {
         w.start_file(&f.path, opt).map_err(zerr)?;
         let mut buf = vec![];
         std::fs::File::open(root.join(&f.path))?.read_to_end(&mut buf)?;

@@ -112,6 +112,13 @@ try {
     await send("onde paramos?");
     await page.getByText("Agora a Lívia vai ao farol").waitFor();
     await shot("onde-paramos");
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    await page.locator("input[type=file]").setInputFiles({ name: "ponto.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+    await page.locator(".pending img").waitFor();
+    await send("o que tem aqui?");
+    await page.getByText("Vi a imagem").waitFor();
+    await page.locator(".sent img").waitFor();
+    await shot("anexo");
     await send("faz um app contador");
     const use = async (want) => {
       await page.getByRole("button", { name: "Executar projeto", exact: true }).click();
@@ -153,6 +160,7 @@ try {
     await send("faz um app contador azul");
     await page.getByRole("button", { name: "Ver diferenças" }).last().click();
     await page.locator(".code-lines [data-o='+']").first().waitFor();
+    await page.getByRole("button", { name: "Rodar projeto" }).last().waitFor({ state: "attached" });
     await shot("code");
   }
   console.log(step, "ok");

@@ -4,8 +4,10 @@
 mod claude;
 mod openai;
 
+use crate::media::Media;
 use crate::model::*;
 use crate::tools::ToolDef;
+use std::collections::HashMap;
 use std::time::Duration;
 
 pub struct Request<'a> {
@@ -15,6 +17,8 @@ pub struct Request<'a> {
     pub effort: &'a str,
     pub system: &'a str,
     pub messages: &'a [Msg],
+    /// Conteúdo das imagens e PDFs citados nas mensagens. O que não está aqui não abriu.
+    pub media: &'a HashMap<String, Media>,
     pub tools: &'a [ToolDef],
     pub max_tokens: i64,
     /// Tempo máximo sem chegar nenhum dado.
@@ -76,16 +80,21 @@ pub fn estimate_tokens(chars: usize) -> i64 {
     (chars as f64 / 3.0).ceil() as i64
 }
 
+/// Peso de imagens e PDFs em caracteres, para prever o gasto antes da primeira resposta.
+fn weight(media: &[String]) -> usize {
+    media.iter().map(|p| if p.to_lowercase().ends_with(".pdf") { 60_000 } else { 7_500 }).sum()
+}
+
 pub fn chars_of(system: &str, messages: &[Msg]) -> usize {
     system.len()
         + messages
             .iter()
             .map(|m| match m {
-                Msg::User { blocks, .. } => blocks.iter().map(String::len).sum(),
+                Msg::User { blocks, media, .. } => blocks.iter().map(String::len).sum::<usize>() + weight(media),
                 Msg::Assistant { text, calls, .. } => {
                     text.len() + calls.iter().map(|c| c.input.to_string().len()).sum::<usize>()
                 }
-                Msg::Results { results } => results.iter().map(|r| r.content.len()).sum(),
+                Msg::Results { results } => results.iter().map(|r| r.content.len() + weight(&r.media)).sum(),
             })
             .sum::<usize>()
 }

@@ -4,7 +4,7 @@ import { ImagePlus } from "lucide-react";
 import { useState } from "react";
 import { isAndroid } from "./api";
 
-export type Look = { theme: "dark" | "light" | "auto"; accent: string; wall: string; image?: string; font: string; size: number; control: string };
+export type Look = { theme: "dark" | "light" | "auto"; accent: string; wall: string; image?: string; font: string; size: number; control: string; buttons: "fundo" | "transparente" | "cor"; buttonColor: string };
 
 export const ACCENTS = [["Índigo", "#8b8cfb"], ["Violeta", "#b682f8"], ["Rosa", "#f07fb4"], ["Azul", "#62acf7"], ["Menta", "#62d6b0"], ["Lima", "#b3dc62"], ["Amarelo", "#efcc5c"]];
 export const WALLS = [["montanhas", "Montanhas"], ["mar", "Mar à noite"], ["dunas", "Dunas"], ["liso", "Liso"]];
@@ -12,7 +12,9 @@ const FONTS: Record<string, string> = {
   Figtree: '"Figtree Variable"', Nunito: '"Nunito Variable"', Literata: '"Literata Variable"', "Do sistema": "system-ui",
 };
 const CONTROLS: Record<string, string> = { Compacto: "36px", Médio: "42px", Grande: "50px" };
-const START: Look = { theme: "dark", accent: ACCENTS[0][1], wall: "montanhas", font: "Figtree", size: 16, control: "Médio" };
+const START: Look = { theme: "dark", accent: ACCENTS[0][1], wall: "montanhas", font: "Figtree", size: 16, control: "Médio", buttons: "fundo", buttonColor: "#3d4470" };
+const BUTTONS: Record<string, Look["buttons"]> = { "Com fundo": "fundo", Transparentes: "transparente", "Cor escolhida": "cor" };
+const BUTTON_COLORS = [["Azul-noite", "#3d4470"], ["Grafite", "#3a3f48"], ["Preto", "#101218"], ["Branco", "#f3f4f8"], ...ACCENTS];
 
 export function loadLook(): Look {
   try {
@@ -22,6 +24,47 @@ export function loadLook(): Look {
   }
 }
 
+const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+/** Texto escuro lê melhor que branco sobre esta cor? */
+const bright = (hex: string) => {
+  const [r, g, b] = rgb(hex).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179;
+};
+type Hsl = { h: number; s: number; l: number };
+function toHsl(hex: string): Hsl {
+  const [r, g, b] = rgb(hex);
+  const max = Math.max(r, g, b), d = max - Math.min(r, g, b), l = max - d / 2;
+  const h = !d ? 0 : max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return { h: Math.round(h * 60), s: Math.round(d ? (d / (1 - Math.abs(2 * l - 1))) * 100 : 0), l: Math.round(l * 100) };
+}
+function toHex({ h, s, l }: Hsl) {
+  const a = (s / 100) * Math.min(l / 100, 1 - l / 100);
+  return "#" + [0, 8, 4].map((n) => {
+    const k = (n + h / 30) % 12;
+    return Math.round(255 * (l / 100 - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)))).toString(16).padStart(2, "0");
+  }).join("");
+}
+
+/** Cores prontas e um ajuste livre. O seletor de cor do sistema não abre dentro do app no Android. */
+function ColorPick({ label, value, colors, onChange }: { label: string; value: string; colors: string[][]; onChange: (hex: string) => void }) {
+  // Cinza não guarda o tom; sem isto a barra voltaria para o vermelho ao clarear tudo.
+  const [c, setC] = useState(() => toHsl(value));
+  const slide = (p: Partial<Hsl>) => { const n = { ...c, ...p }; setC(n); onChange(toHex(n)); };
+  const bar = (name: string, k: keyof Hsl, max: number, stops: string) => (
+    <label>{name}<input type="range" min={0} max={max} value={c[k]} style={{ background: `linear-gradient(to right, ${stops})` }} onChange={(e) => slide({ [k]: Number(e.target.value) })} /></label>
+  );
+  return (
+    <div className="color">
+      <div className="swatches" role="radiogroup" aria-label={label}>
+        {colors.map(([n, hex]) => <button key={hex} role="radio" aria-checked={hex === value} aria-label={n} title={n} style={{ background: hex }} onClick={() => { setC(toHsl(hex)); onChange(hex); }} />)}
+      </div>
+      {bar("Tom", "h", 359, [0, 60, 120, 180, 240, 300, 359].map((h) => `hsl(${h} 75% 58%)`).join(", "))}
+      {bar("Força", "s", 100, `hsl(${c.h} 0% ${c.l}%), hsl(${c.h} 100% ${c.l}%)`)}
+      {bar("Luz", "l", 100, `#000, hsl(${c.h} ${c.s}% 50%), #fff`)}
+    </div>
+  );
+}
+
 const light = matchMedia("(prefers-color-scheme: light)");
 export function applyLook(l: Look) {
   const r = document.documentElement;
@@ -29,6 +72,9 @@ export function applyLook(l: Look) {
   r.style.setProperty("--accent", l.accent);
   r.style.setProperty("--ctl", CONTROLS[l.control] ?? CONTROLS.Médio);
   r.style.fontSize = `${l.size}px`;
+  r.dataset.buttons = l.buttons;
+  r.style.setProperty("--picked", l.buttonColor);
+  r.style.setProperty("--on-picked", bright(l.buttonColor) ? "#0b0e1c" : "#fff");
   r.style.setProperty("--font", FONTS[l.font] ?? FONTS.Figtree);
 }
 light.addEventListener("change", () => applyLook(loadLook()));
@@ -109,6 +155,7 @@ export function LookPage({ look, onChange }: { look: Look; onChange: (l: Look) =
         <Wallpaper look={look} />
         <div className="mine">Bora mudar a cara desse app?</div>
         <div className="hers bubble"><p>Bora! Mexe aí embaixo que eu já me visto.</p></div>
+        <div className="buttons start"><button tabIndex={-1}>Um botão</button><button className="primary" tabIndex={-1}>Principal</button></div>
       </div>
       <div className="setting">
         <h2>Cor de destaque</h2>
@@ -116,6 +163,8 @@ export function LookPage({ look, onChange }: { look: Look; onChange: (l: Look) =
           {ACCENTS.map(([n, c]) => <button key={c} role="radio" aria-checked={c === look.accent} aria-label={n} title={n} style={{ background: c }} onClick={() => set({ accent: c })} />)}
         </div>
       </div>
+      {pick("Botões", Object.keys(BUTTONS).find((k) => BUTTONS[k] === look.buttons)!, Object.keys(BUTTONS), (v) => set({ buttons: BUTTONS[v] }))}
+      {look.buttons === "cor" && <div className="setting"><h2>Cor dos botões</h2><ColorPick label="Cor dos botões" value={look.buttonColor} colors={BUTTON_COLORS} onChange={(buttonColor) => set({ buttonColor })} /></div>}
       <div className="setting">
         <h2>Papel de parede</h2>
         <div className="walls" role="radiogroup" aria-label="Papel de parede">

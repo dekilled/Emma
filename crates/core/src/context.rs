@@ -3,11 +3,13 @@
 
 use crate::db::Db;
 use crate::model::*;
-use crate::{files, keys, Result};
+use crate::{files, keys, media, Result};
 use std::collections::BTreeSet;
 use std::path::Path;
 
 const HISTORY_CHARS: usize = 120_000;
+const HISTORY_MEDIA: usize = 8;
+const ATTACHED_CHARS: usize = 60_000;
 const BASE_CHARS: usize = 60_000;
 const RECORD_CHARS: usize = 30_000;
 
@@ -31,6 +33,8 @@ Escreva com desenvolvimento. Em história: cenas completas, com ação, diálogo
 Quando ele pede um app, faça para ele abrir e usar dentro do Lumna, na prévia em tela cheia: HTML, CSS e JavaScript prontos, com um index.html na pasta do app, sem etapa de compilação, bom no celular e no computador. Ali só funciona o que roda no navegador: dados ficam em localStorage (IndexedDB e cookies não funcionam na prévia) e bibliotecas podem vir de uma CDN, se valer depender de internet. Servidor em Node, Python e afins não roda no Lumna: se o app precisar de um, deixe isso claro para ele, separe em outra pasta e faça a tela funcionar sozinha enquanto isso, dizendo na própria tela que os dados são só deste aparelho.
 
 Você lembra de todas as conversas: a memória geral e o resumo dos outros workspaces vêm no contexto, e search_memory procura o resto. Quando ele contar algo que vale para sempre e em qualquer lugar (quem ele é, gostos, combinados com você, decisões gerais), guarde com remember, se tiver essa ferramenta. O que é só de um projeto vai para update_memory. Workspace com memória fechada só se abre fora dele quando ele pede citando o nome, e nada do que está lá vai para a memória geral.
+
+Ele pode mandar anexos. Imagens e PDFs você vê direto na mensagem, e o arquivo fica na pasta Anexos do projeto. Fale do que está mesmo na imagem. Para usar um anexo dentro de um app, o trabalho copia com copy_file para a pasta do app e aponta para a cópia.
 
 Se ele perguntar onde paramos, responda pela memória e pelo registro de tarefas do contexto, citando o que ficou pronto, o que falta e o próximo passo. Se esses registros não disserem, diga que não há registro, sem inventar.
 
@@ -62,7 +66,7 @@ fn area(area: &str, front: bool) -> &'static str {
         ("chat", true) => "Vocês estão numa conversa solta, que não é de nenhum workspace. Você pode analisar qualquer workspace com look_workspace, mas não muda nada neles daqui. Quando ele quiser que algo seja feito num workspace, escreva um prompt completo e mande com send_to_code. Se ele pedir só o prompt, escreva no chat. Quando ele quiser transformar a ideia daqui em workspace ou projeto, do jeito que ele falar, chame make_workspace e, na mesma resposta, guarde a ideia com update_memory e save_records. Vincular uma pasta que já existe é só com ele, no menu de Projetos. Quando houver trabalho, junte tudo num único start_work: aqui é um agente só. No fim o app já mostra o botão de baixar os arquivos.",
         ("chat", false) => "É uma conversa solta: no fim o app mostra o botão de baixar tudo. Entregue arquivos completos e prontos para usar fora daqui.",
         ("code", true) => "Aqui o foco é código com histórico no git. No say, conte o que entendeu e o que vai mudar. Abra quantos trabalhos julgar necessários para este pedido, cada um com os próprios arquivos. Pedido novo com outro em andamento entra sozinho na fila e roda depois, um pedido de cada vez: comece com start_work do mesmo jeito e diga que ficou na fila. O app faz o commit sozinho quando o trabalho termina e mostra as diferenças; nunca diga que commitou antes disso.",
-        ("code", false) => "Aqui o foco é código com histórico no git. O app faz o commit dos arquivos gravados quando você terminar; não diga que já commitou. Mude só o que o pedido precisa, com edit_file sempre que der, para as diferenças ficarem limpas. Neste trabalho o aviso final é mais completo: em tópicos curtos, o que mudou em cada arquivo e por quê, como rodar e o que não foi testado.",
+        ("code", false) => "Aqui o foco é código com histórico no git. O app faz o commit dos arquivos gravados quando você terminar; não diga que já commitou. Mude só o que o pedido precisa, com edit_file sempre que der, para as diferenças ficarem limpas. Neste trabalho o aviso final é mais completo: em tópicos curtos, o que mudou em cada arquivo e por quê, como rodar e o que não foi testado. Quando o projeto tem um index.html, o app já manda um cartão Rodar projeto logo abaixo do seu aviso.",
         (_, true) => "Você coordena o projeto. No say, conte o que entendeu e o que vai fazer. Use o mínimo de trabalhos que resolve bem: divida só quando as partes forem independentes de verdade, e aí escreva no brief de cada um quais arquivos são dele e os nomes combinados entre eles, para um não passar por cima do outro. Se uma parte depende da outra, deixe no mesmo trabalho. Enquanto rodam, você gerencia ao vivo: informação ou ordem nova sobre algo em andamento vira adjust_work, pausa vira pause_work e retomada vira resume_work. Conte a ele como está cada trabalho quando ele perguntar, pelo registro. O resultado é usado ali mesmo, pelo botão Executar projeto.",
         (_, false) => "Outros trabalhos podem estar rodando neste projeto ao mesmo tempo: mexa só nos arquivos que são do seu pedido. O resultado precisa funcionar ao tocar em Executar projeto.",
     }
@@ -97,7 +101,7 @@ fn receipts(db: &Db, task_id: &str) -> Result<String> {
 
 /// Conversa anterior. Os recibos das ferramentas entram do lado do app, nunca como fala da Emma,
 /// para o modelo não aprender a escrever recibo falso.
-fn history(db: &Db, conversation_id: &str) -> Result<Vec<Msg>> {
+fn history(db: &Db, conversation_id: &str, root: &Path) -> Result<Vec<Msg>> {
     let mut out: Vec<Msg> = vec![];
     let mut pending = String::new();
     for m in db.messages(conversation_id)? {
@@ -108,7 +112,8 @@ fn history(db: &Db, conversation_id: &str) -> Result<Vec<Msg>> {
                 format!("<registro_do_app sobre=\"tarefa anterior\">\n{pending}\n</registro_do_app>\n\n{}", m.text)
             };
             pending = String::new();
-            out.push(Msg::user(text));
+            let media = media::paths(&text).into_iter().filter(|p| media::is(root, p)).collect();
+            out.push(Msg::User { blocks: vec![text], cache: false, media });
         } else {
             if m.role == "work" {
                 continue;
@@ -143,6 +148,14 @@ fn history(db: &Db, conversation_id: &str) -> Result<Vec<Msg>> {
     }
     if let Some(Msg::User { cache, .. }) = out.iter_mut().rev().find(|m| matches!(m, Msg::User { .. })) {
         *cache = true;
+    }
+    // As imagens mais antigas saem para não pesar em toda mensagem; dá para rever com read_file.
+    let mut left = HISTORY_MEDIA;
+    for m in out.iter_mut().rev() {
+        if let Msg::User { media, .. } = m {
+            media.truncate(left);
+            left -= media.len();
+        }
     }
     // Um recibo da última tarefa ainda sem mensagem depois dele vai no contexto do pedido atual.
     if !pending.is_empty() {
@@ -286,7 +299,22 @@ pub fn build(db: &Db, task: &Task, root: &Path) -> Result<Built> {
     }
     c.push_str("</contexto_do_app>");
 
-    let mut messages = history(db, &task.conversation_id)?;
-    messages.push(Msg::User { blocks: vec![c, task.request.clone()], cache: false });
+    let mut messages = history(db, &task.conversation_id, root)?;
+    let (media, other): (Vec<_>, Vec<_>) = media::paths(&task.request).into_iter().partition(|p| media::is(root, p));
+    let mut blocks = vec![c];
+    let mut used = 0;
+    for p in other {
+        blocks.push(match files::read_text(root, &p) {
+            Ok(t) if keys::holds_key(&t) => format!("[O anexo {p} guarda chaves de API, então o app não mostra o conteúdo.]"),
+            Ok(t) if used + t.len() <= ATTACHED_CHARS => {
+                used += t.len();
+                format!("<anexo caminho=\"{p}\">\n{t}\n</anexo>")
+            }
+            Ok(_) => format!("[O anexo {p} é longo: leia com read_file.]"),
+            Err(_) => format!("[O anexo {p} é de um tipo que você não consegue abrir. Um trabalho pode copiar com copy_file.]"),
+        });
+    }
+    blocks.push(task.request.clone());
+    messages.push(Msg::User { blocks, cache: false, media });
     Ok(Built { messages })
 }

@@ -3,7 +3,7 @@
 use crate::db::new_id;
 use crate::engine::Start;
 use crate::model::*;
-use crate::{err, files, git, keys, library, memory, mirror, preview, Engine, Error, Result};
+use crate::{err, files, git, keys, library, media, memory, mirror, preview, Engine, Error, Result};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -107,6 +107,7 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
         "send" => json!(e.start(Start {
             conversation_id: s(a, "conversation_id")?,
             text: s(a, "text")?,
+            files: &a["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(String::from)).collect::<Vec<_>>(),
             profile_id: s(a, "profile_id")?,
             area: a["area"].as_str().unwrap_or("projetos"),
         })?),
@@ -211,6 +212,20 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
                 .decode(s(a, "base64")?)
                 .map_err(|_| Error("Arquivo inválido.".into()))?;
             json!(e.import_file(s(a, "project_id")?, s(a, "path")?, &bytes)?)
+        }
+        "attach" => {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(s(a, "base64")?)
+                .map_err(|_| Error("Arquivo inválido.".into()))?;
+            json!(media::attach(&e.root(s(a, "project_id")?)?, s(a, "name")?, &bytes)?)
+        }
+        "image" => {
+            let side = a["side"].as_u64().unwrap_or(1600).clamp(64, 4096) as u32;
+            let m = media::load(&e.root(s(a, "project_id")?)?, s(a, "path")?, side)?;
+            if m.mime == "application/pdf" {
+                return err("O Lumna ainda não mostra PDF na tela. A Emma consegue ler.");
+            }
+            json!(format!("data:{};base64,{}", m.mime, m.base64))
         }
         "file_base" => {
             db.set_base_file(s(a, "project_id")?, s(a, "path")?, a["on"].as_bool().unwrap_or(false))?;

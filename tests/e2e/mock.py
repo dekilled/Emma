@@ -15,6 +15,7 @@ class H(BaseHTTPRequestHandler):
         front='start_work' in json.dumps(b['tools'])
         ask=last.split('</contexto_do_app>')[-1]
         if 'tool_result' in last: text='Capítulo 1 pronto em `capitulos/01.md`, com a Lívia já na ficha.\n\nO próximo é a chegada ao farol. Bora?'
+        elif '"type": "image"' in last: text='Vi a imagem: um quadrado verde.'
         elif 'onde paramos' in last.split('</contexto_do_app>')[-1]:
             ok='Lívia vai ao farol' in last and 'capitulos/01.md' in last
             text='Paramos no fim do **capítulo 1**, salvo em `capitulos/01.md`. Agora a Lívia vai ao farol.' if ok else 'Não achei registro.'

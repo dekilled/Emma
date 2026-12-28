@@ -52,12 +52,12 @@ if sys.argv[1] == 'criar':
     nomes={i:subprocess.run(['xdotool','getwindowname',i],capture_output=True,text=True).stdout.strip() for i in ids}
     janela=next(i for i,n in nomes.items() if n and n!='Lumna')
     subprocess.run(['xdotool','windowfocus','--sync',janela],check=True)
-    subprocess.run(['xdotool','type','--delay','30',arq],check=True)
-    # Numa máquina lenta o primeiro Enter só aceita a sugestão de nome; quem confirma fecha a janela.
-    for _ in range(10):
-        time.sleep(1)
+    # A barra abre o campo de caminho, e ele perde letras enquanto abre. Se o caminho saiu torto a janela
+    # não fecha: escreve de novo por cima.
+    for _ in range(5):
+        for a,t in ((['key','ctrl+a'],.2),(['type',arq[0]],.7),(['type','--delay','30',arq[1:]],.7),(['key','Return'],1.2)):
+            subprocess.run(['xdotool',*a],check=True); time.sleep(t)
         if janela not in subprocess.run(['xdotool','search','--onlyvisible','--name','.'],capture_output=True,text=True).stdout.split(): break
-        subprocess.run(['xdotool','key','Return'],check=True)
     else: shot('falha'); raise SystemExit('a janela de arquivos não fechou')
     wait('document.querySelector(".page-body .form-ok")?.innerText.includes("Minha Anthropic: importado")'); os.remove(arq); print('importar provedor: ok')
     assert js('return document.querySelectorAll(".page-body .block input")[0].value')=='Minha Anthropic', 'o cartão não atualizou'
@@ -91,10 +91,16 @@ else:
     assert js('return !document.body.innerText.includes("Falta a chave")'), 'a chave sumiu ao reabrir'
     typ(el('.box textarea'),'onde paramos?'); click(el('.send'))
     wait('document.body.innerText.includes("Agora a Lívia vai ao farol")'); print('ONDE PARAMOS: ok')
+    js('''const c=document.createElement("canvas");c.width=c.height=1800;const g=c.getContext("2d");g.fillStyle="#2a9d6f";g.fillRect(0,0,1800,1800);
+      const b=Uint8Array.from(atob(c.toDataURL("image/png").split(",")[1]),x=>x.charCodeAt(0)),d=new DataTransfer();d.items.add(new File([b],"quadrado.png",{type:"image/png"}));
+      const i=document.querySelector("input[type=file]");i.files=d.files;i.dispatchEvent(new Event("change",{bubbles:true}))''')
+    wait('document.querySelector(".pending img")'); shot('08-anexo'); typ(el('.box textarea'),'o que tem aqui?'); click(el('.send'))
+    wait('document.body.innerText.includes("Vi a imagem")&&document.querySelector(".sent img")&&!document.querySelector(".pending")'); time.sleep(.3); shot('08-anexado')
+    click(el('.sent button')); wait('document.querySelector(".picture img")'); js('history.back()'); wait('!document.querySelector(".picture")'); print('anexo: ok')
     typ(el('.box textarea'),'faz devagar'); click(el('.send')); wait('document.querySelector(".work .working")'); shot('09-trabalhando')
     js('document.querySelector(".work .working button").click()'); wait('document.body.innerText.includes("Continuar de onde parou")'); print('parar: ok')
-    typ(el('.box textarea'),'faz um app contador'); click(el('.send')); wait('document.querySelector(".results .primary")'); shot('12-bolha')
-    btn('Abrir o app'); wait('document.querySelector(".preview iframe")'); click(el('[aria-label="Fechar prévia"]')); wait('!document.querySelector(".preview")'); print('abrir pela bolha: ok')
+    typ(el('.box textarea'),'faz um app contador'); click(el('.send')); wait('document.querySelector(".run-card")'); shot('12-bolha')
+    click(el('.run-card')); wait('document.querySelector(".preview iframe")'); click(el('[aria-label="Fechar prévia"]')); wait('!document.querySelector(".preview")'); print('abrir pela bolha: ok')
     def use(want,tap):
         js('document.querySelector(".run button").click()'); wait('document.querySelector(".preview iframe")')
         rq('POST',S+'/frame',{'id':{'element-6066-11e4-a52e-4f735466cecf':el('.preview iframe')}})
@@ -114,11 +120,15 @@ else:
     wait('document.querySelector(".code")&&document.querySelector(".title strong")?.innerText=="O Farol"'); print('chat manda pro code: ok')
     wait('[...document.querySelectorAll(".results button")].filter(b=>b.innerText.includes("Ver diferenças")).length'); js('[...document.querySelectorAll(".results button")].filter(b=>b.innerText.includes("Ver diferenças")).pop().click()')
     wait('document.querySelector(".diff .code-lines [data-o=\'+\']")'); time.sleep(.4); shot('15-code'); print('code com commit: ok')
+    assert js('return !!document.querySelector(".run-card[aria-label=\'Rodar projeto\']")&&!document.querySelector(".run")'), 'no Code quem roda é o cartão dela'
     click(el('[aria-label="Central"]')); wait('document.querySelector(".cards")'); time.sleep(.3); shot('16-central')
     btn('Biblioteca'); wait('document.querySelectorAll(".shelf li").length>=3'); time.sleep(.5); shot('17-biblioteca'); click(el('[aria-label="Voltar"]'))
     btn('Projetos'); wait('document.querySelector(".tile")'); time.sleep(.4); shot('18-projetos'); click(el('[aria-label="Opções de projetos"]')); btn('Vincular workspace'); wait('document.querySelector(".sheet .dim")'); time.sleep(.3); shot('19-vincular'); click(el('.sheet header button'))
     click(el('[aria-label="Central"]')); btn('Personalização'); wait('document.querySelector(".swatches")'); shot('20-visual')
-    click(el('[aria-label="Menta"]')); btn('Dunas'); wait('getComputedStyle(document.documentElement).getPropertyValue("--accent")=="#62d6b0"'); shot('21-menta'); btn('Claro'); time.sleep(.5); shot('22-claro'); btn('Escuro'); click(el('[aria-label="Índigo"]')); btn('Montanhas'); print('páginas: ok')
+    click(el('[aria-label="Menta"]')); btn('Dunas'); wait('getComputedStyle(document.documentElement).getPropertyValue("--accent")=="#62d6b0"'); shot('21-menta'); btn('Claro'); time.sleep(.5); shot('22-claro'); btn('Escuro')
+    btn('Transparentes'); fundo='getComputedStyle(document.querySelector(".sample .buttons button")).backgroundColor'; wait(fundo+'=="rgba(0, 0, 0, 0)"')
+    btn('Cor escolhida'); click(el('.color [aria-label="Rosa"]')); wait(fundo+'=="rgb(240, 127, 180)"'); time.sleep(.3); shot('22-botoes'); btn('Com fundo')
+    click(el('[aria-label="Índigo"]')); btn('Montanhas'); print('páginas: ok')
     click(el('[aria-label="Voltar"]')); btn('Configurações'); shot('23-config')
     click(xp('//button[.//b="Memória geral"]')); typ(el('[aria-label="Nova lembrança"]'),'Gosta de café'); click(el('[aria-label="Guardar lembrança"]')); wait('document.querySelector(".check")?.innerText.includes("café")'); shot('24-memoria'); print('memória geral: ok')
     # A ideia vira workspace por conversa e a tela acompanha.

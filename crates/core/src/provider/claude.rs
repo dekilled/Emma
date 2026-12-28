@@ -3,6 +3,7 @@ use crate::model::Usage;
 use anthropic::transport::ReqwestClient;
 use anthropic::types::messages::*;
 use anthropic::{CallError, Client, StreamError};
+use serde_json::{json, Value};
 use std::sync::OnceLock;
 
 fn http() -> Result<ReqwestClient, Failure> {
@@ -20,15 +21,33 @@ fn block(text: &str, cache: bool) -> ContentBlockParam {
     if cache { b.cache_control(CacheControl::ephemeral()).into() } else { b.into() }
 }
 
+/// Cada anexo com o caminho antes, para ela saber de qual arquivo está falando.
+fn shown(req: &Request, media: &[String]) -> Vec<Value> {
+    let text = |t: String| json!({"type": "text", "text": t});
+    media
+        .iter()
+        .flat_map(|p| match req.media.get(p) {
+            Some(m) => {
+                let kind = if m.mime == "application/pdf" { "document" } else { "image" };
+                vec![text(format!("Anexo {p}:")), json!({"type": kind, "source": {"type": "base64", "media_type": m.mime, "data": m.base64}})]
+            }
+            None => vec![text(format!("[O anexo {p} não abriu.]"))],
+        })
+        .collect()
+}
+
 fn params(req: &Request) -> Result<MessageCreateParams, Failure> {
     let bad = |e: String| Failure::new(format!("Não foi possível montar o pedido: {e}"), false);
     let mut msgs: Vec<MessageParam> = vec![];
     for m in req.messages {
         match m {
-            Msg::User { blocks, cache } => {
+            Msg::User { blocks, cache, media } => {
                 let last = blocks.len().saturating_sub(1);
-                let v: Vec<ContentBlockParam> =
-                    blocks.iter().enumerate().map(|(i, b)| block(b, *cache && i == last)).collect();
+                let mut v: Vec<ContentBlockParam> = vec![];
+                for m in shown(req, media) {
+                    v.push(m.try_into().map_err(|_| bad("anexo inválido".into()))?);
+                }
+                v.extend(blocks.iter().enumerate().map(|(i, b)| block(b, *cache && i == last)));
                 msgs.push(MessageParam::user(v));
             }
             Msg::Assistant { text, calls, raw } => match raw {
@@ -54,7 +73,15 @@ fn params(req: &Request) -> Result<MessageCreateParams, Failure> {
             Msg::Results { results } => {
                 let v: Vec<ContentBlockParam> = results
                     .iter()
-                    .map(|r| ToolResultBlockParam::new(&r.id).content(r.content.as_str()).is_error(r.is_error).into())
+                    .map(|r| {
+                        let b = ToolResultBlockParam::new(&r.id).is_error(r.is_error);
+                        if r.media.is_empty() {
+                            return b.content(r.content.as_str()).into();
+                        }
+                        let mut c = vec![json!({"type": "text", "text": r.content})];
+                        c.extend(shown(req, &r.media));
+                        b.content(ToolResultBlockParamContent::from_raw(Value::Array(c))).into()
+                    })
                     .collect();
                 msgs.push(MessageParam::user(v));
             }

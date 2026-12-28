@@ -69,8 +69,39 @@ function Viewer({ file, onSave, onClose }: { file: Opened; onSave: (text: string
   );
 }
 
+export const isImage = (p: string) => /\.(png|jpe?g|webp|gif)$/i.test(p);
+
+/** Imagem do projeto, já reduzida pelo núcleo para o tamanho pedido. */
+export function Picture({ project, path, side, onError }: { project: string; path: string; side: number; onError?: (e: unknown) => void }) {
+  const [src, setSrc] = useState("");
+  const ref = useRef(onError);
+  ref.current = onError;
+  useEffect(() => {
+    let on = true;
+    call<string>("image", { project_id: project, path, side }).then((s) => on && setSrc(s), (e) => on && ref.current?.(e));
+    return () => { on = false; };
+  }, [project, path, side]);
+  return src ? <img src={src} alt={base(path)} /> : null;
+}
+
+function ImageViewer({ project, path, onClose, onError }: { project: string; path: string; onClose: () => void; onError: (e: unknown) => void }) {
+  useBack(true, onClose);
+  return (
+    <div className="viewer" role="dialog" aria-modal="true" aria-label={path}>
+      <header>
+        <button className="icon" aria-label="Voltar" onClick={onClose}><ArrowLeft /></button>
+        <strong title={path}>{base(path)}</strong>
+      </header>
+      <div className="picture"><Picture project={project} path={path} side={2400} onError={(e) => { onError(e); onClose(); }} /></div>
+    </div>
+  );
+}
+
 /** Abre um arquivo a partir da conversa, na mesma tela de leitura do explorador. */
-export function OpenFile({ project, path, reload, onError, onClose }: { project: Project; path: string; reload: () => Promise<void>; onError: (e: unknown) => void; onClose: () => void }) {
+export function OpenFile(p: { project: Project; path: string; reload: () => Promise<void>; onError: (e: unknown) => void; onClose: () => void }) {
+  return isImage(p.path) ? <ImageViewer {...p} project={p.project.id} /> : <OpenText {...p} />;
+}
+function OpenText({ project, path, reload, onError, onClose }: { project: Project; path: string; reload: () => Promise<void>; onError: (e: unknown) => void; onClose: () => void }) {
   const [file, setFile] = useState<Opened>();
   const ref = useRef({ onClose, onError });
   ref.current = { onClose, onError };
@@ -89,6 +120,7 @@ export function OpenFile({ project, path, reload, onError, onClose }: { project:
 export default function Files({ project, data, reload, onError, onPreview }: Props) {
   const [at, setAt] = useState("");
   const [file, setFile] = useState<Opened>();
+  const [picture, setPicture] = useState("");
   const [menu, setMenu] = useState("");
   const [ask, setAsk] = useState<Dialog>();
   const [del, setDel] = useState<{ path: string; dir: boolean }>();
@@ -97,7 +129,7 @@ export default function Files({ project, data, reload, onError, onPreview }: Pro
 
   const api = (cmd: string, args: object) => call(cmd, { project_id: project.id, ...args }).then(reload);
   const here = <T,>(list: T[], path: (x: T) => string) => list.filter((x) => parent(path(x)) === dir);
-  const show = (path: string) =>
+  const show = (path: string) => isImage(path) ? setPicture(path) :
     call<string>("file_read", { project_id: project.id, path }).then((text) => setFile({ path, text, saved: text })).catch(onError);
 
   async function importar() {
@@ -134,6 +166,7 @@ export default function Files({ project, data, reload, onError, onPreview }: Pro
   const files = here(data.files, (f) => f.path);
   return (
     <>
+      {picture && <ImageViewer project={project.id} path={picture} onClose={() => setPicture("")} onError={onError} />}
       <div className="buttons start">
         <button onClick={() => setAsk({ title: "Nome da pasta", value: "", yes: "Criar pasta", run: (v) => api("file_mkdir", { path: join(dir, v) }) })}><FolderPlus /> Pasta</button>
         <button onClick={() => setAsk({ title: "Nome do arquivo", value: "novo.md", yes: "Criar arquivo", run: (v) => api("file_create", { path: join(dir, v) }).then(() => show(join(dir, v))) })}><FilePlus /> Arquivo</button>

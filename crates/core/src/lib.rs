@@ -10,6 +10,7 @@ pub mod gate;
 pub mod git;
 pub mod keys;
 pub mod library;
+pub mod media;
 pub mod memory;
 pub mod mirror;
 pub mod model;
