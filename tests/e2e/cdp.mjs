@@ -97,7 +97,8 @@ try {
   } else if (step === "reinstalado") {
     // Banco novo: o projeto volta da pasta Documentos/Lumna, sem a chave.
     await page.locator(".title strong", { hasText: "O Farol" }).waitFor();
-    await page.getByText("O próximo é a chegada ao farol").waitFor();
+    // A última conversa teve dois trabalhos, e o modelo simulado fecha todos com a mesma frase.
+    await page.getByText("O próximo é a chegada ao farol").first().waitFor();
     await page.getByLabel("Memória e arquivos").click();
     await page.locator(".panel textarea").first().waitFor();
     if (!(await page.locator(".panel textarea").first().inputValue()).includes("Lívia vai ao farol")) throw new Error("a memória não voltou");
