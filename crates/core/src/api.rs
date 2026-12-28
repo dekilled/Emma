@@ -3,7 +3,7 @@
 use crate::db::new_id;
 use crate::engine::Start;
 use crate::model::*;
-use crate::{err, files, keys, mirror, preview, Engine, Error, Result};
+use crate::{err, files, git, keys, library, memory, mirror, preview, Engine, Error, Result};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -28,15 +28,36 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
                 providers.push(v);
             }
             json!({
-                "projects": db.projects()?, "providers": providers, "models": db.models()?, "profiles": db.profiles()?,
+                "projects": db.projects()?, "activity": db.activity()?.into_iter().collect::<std::collections::HashMap<_, _>>(), "providers": providers, "models": db.models()?, "profiles": db.profiles()?,
                 "task_limit_usd": db.task_limit(), "idle_secs": db.idle_secs(),
                 "vault": {"persistent": e.secrets.persistent(), "text": e.secrets.describe()},
             })
         }
-        "project_create" => json!(e.create_project(s(a, "name")?, a["instructions"].as_str().unwrap_or(""), a["folder"].as_str())?),
+        "project_create" => {
+            let p = e.create_project(s(a, "name")?, a["instructions"].as_str().unwrap_or(""), a["folder"].as_str())?;
+            match a["closed"].as_bool() {
+                Some(c) => json!(db.set_closed(&p.id, c)?),
+                None => json!(p),
+            }
+        }
+        "general_memory" => json!(db.memory_items(memory::GENERAL)?),
+        "workspaces" => json!(e.workspaces()?),
+        "chat_create" => {
+            let (project, conversation) = e.create_chat(s(a, "title")?)?;
+            json!({"project": project, "conversation": conversation})
+        }
+        "library" => json!(library::list(e)?),
+        "git_state" => e.git(s(a, "project_id")?, git::state)?,
+        "git_start" => {
+            e.git(s(a, "project_id")?, git::ensure)?;
+            Value::Null
+        }
+        "git_diff" => json!(e.git(s(a, "project_id")?, |r| git::diff(r, a["id"].as_str().unwrap_or("")))?),
+        "git_commit" => json!(e.git(s(a, "project_id")?, |r| git::commit(r, None, s(a, "title")?, ""))?),
         "project_update" => {
             let p = db.project(s(a, "id")?)?;
-            json!(db.save_project(&p.id, s(a, "name")?, s(a, "instructions")?, &p.folder)?)
+            db.save_project(&p.id, s(a, "name")?, s(a, "instructions")?, &p.folder)?;
+            json!(db.set_closed(&p.id, a["closed"].as_bool().unwrap_or(p.closed))?)
         }
         // Só tira da lista. A pasta e os arquivos continuam no aparelho.
         "project_delete" => {
@@ -49,6 +70,7 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
             let (project, total, month) = db.spending(id)?;
             json!({
                 "conversations": db.conversations(id)?, "memory": db.memory(id)?, "items": db.memory_items(id)?,
+                "code_memory": db.memory(&memory::key(id, "code"))?, "code_items": db.memory_items(&memory::key(id, "code"))?,
                 "records": db.records(id)?, "base_files": db.base_files(id)?, "tasks": db.tasks(id, 50)?,
                 "sync_error": sync_error, "folder": db.project(id)?.folder,
                 "dirs": e.root(id).map(|r| files::dirs(&r)).unwrap_or_default(),
@@ -67,7 +89,7 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
         }
         "conversation_delete" => {
             let id = s(a, "id")?;
-            for t in db.conversation_tasks(id)?.iter().filter(|t| t.status == "running") {
+            for t in db.conversation_tasks(id)?.iter().filter(|t| matches!(t.status.as_str(), "running" | "queued")) {
                 e.stop(&t.id);
             }
             db.soft_delete("conversations", id)?;
@@ -86,6 +108,7 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
             conversation_id: s(a, "conversation_id")?,
             text: s(a, "text")?,
             profile_id: s(a, "profile_id")?,
+            area: a["area"].as_str().unwrap_or("projetos"),
         })?),
         "task_stop" => {
             e.stop(s(a, "id")?);
@@ -150,7 +173,7 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
         }
         "file_move" => {
             let (pid, from, to) = (s(a, "project_id")?, s(a, "from")?, s(a, "to")?);
-            if from.eq_ignore_ascii_case(mirror::MEMORY_FILE) {
+            if from.eq_ignore_ascii_case(mirror::MEMORY_FILE) || from.eq_ignore_ascii_case(mirror::CODE_FILE) {
                 return err("O arquivo de memória fica sempre neste lugar, para a Emma encontrar.");
             }
             files::rename(&e.root(pid)?, from, to)?;
@@ -195,7 +218,8 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
         }
         "project_export" => {
             e.sync(s(a, "id")?)?;
-            let z = files::export_zip(&e.root(s(a, "id")?)?)?;
+            // `clean` leva só o que foi feito, sem memória, fichas e retrato do app.
+            let z = files::export_zip(&e.root(s(a, "id")?)?, a["clean"] == true)?;
             json!(base64::engine::general_purpose::STANDARD.encode(z))
         }
         "provider_save" => {

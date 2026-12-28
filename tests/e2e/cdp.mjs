@@ -1,5 +1,6 @@
 // Mesmo roteiro do Linux para Windows (WebView2) e Android (WebView), pela porta de depuração.
 // Uso: node cdp.mjs criar|reabrir|reinstalado|aberto <http://127.0.0.1:9222 | android:pacote> http://endereco-do-modelo-simulado
+import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { _android, chromium } from "playwright-core";
 
@@ -36,7 +37,7 @@ const send = async (t) => {
   await page.getByLabel("Enviar").click();
 };
 const menu = async () => {
-  const b = page.getByLabel("Abrir menu");
+  const b = page.getByRole("button", { name: "Conversas", exact: true });
   if (await b.isVisible()) await b.click();
 };
 
@@ -47,12 +48,13 @@ try {
     await page.getByLabel("Chave de API").first().fill("sk-gui-teste");
     await page.getByRole("button", { name: "Salvar provedor" }).first().click();
     await page.getByText("Salvo", { exact: true }).waitFor();
-    console.log("cofre:", await page.locator(".sheet section p").first().innerText());
-    if (await page.locator(".sheet .note.warn").count()) throw new Error("sem cofre do sistema");
+    console.log("cofre:", await page.locator(".page-body p").first().innerText());
+    if (await page.locator(".page-body .note.warn").count()) throw new Error("sem cofre do sistema");
     await shot("config");
-    await page.getByLabel("Fechar", { exact: true }).click();
-    await menu();
-    await page.getByLabel("Novo projeto").first().click();
+    await page.getByLabel("Central", { exact: true }).click();
+    await shot("central");
+    await page.getByRole("button", { name: "Projetos", exact: true }).click();
+    await page.getByRole("button", { name: "Novo projeto" }).click();
     await page.getByLabel("Nome", { exact: true }).fill("O Farol");
     await page.getByRole("button", { name: "Criar projeto" }).click();
     await page.locator(".title strong", { hasText: "O Farol" }).waitFor();
@@ -98,7 +100,7 @@ try {
     await shot("onde-paramos");
     await send("faz um app contador");
     const use = async (want) => {
-      await page.getByRole("button", { name: "Abrir app", exact: true }).click();
+      await page.getByRole("button", { name: "Executar projeto", exact: true }).click();
       const f = page.frameLocator(".preview iframe");
       await f.locator("#b", { hasText: want }).click();
       if (!(await f.locator("body").evaluate(() => { try { return !parent.document; } catch { return true; } }))) throw new Error("a prévia alcança o app");
@@ -118,6 +120,26 @@ try {
     await use("1");
     await page.locator(".preview-errors", { hasText: "quebrou" }).waitFor();
     await page.getByLabel("Fechar prévia").click();
+    // Segura os pontinhos, arrasta até o Code e solta.
+    const at = await page.evaluate(() => {
+      const r = [...document.querySelectorAll(".dots")].find((d) => d.offsetWidth).getBoundingClientRect();
+      return { x: r.x, y: r.y + r.height / 2, w: r.width, k: devicePixelRatio };
+    });
+    if (endpoint.startsWith("android:")) {
+      // Toque de verdade, pelo sistema: a página não pode rolar nem perder o dedo no caminho.
+      const px = (v) => String(Math.round(v * at.k));
+      execFileSync("adb", ["shell", "input", "swipe", px(at.x + at.w / 2), px(at.y), px(at.x + at.w * 0.75), px(at.y), "700"]);
+    } else {
+      await page.mouse.move(at.x + at.w / 2, at.y);
+      await page.mouse.down();
+      await page.mouse.move(at.x + at.w * 0.75, at.y, { steps: 8 });
+      await page.mouse.up();
+    }
+    await page.locator('.app[data-area="code"]').waitFor();
+    await send("faz um app contador azul");
+    await page.getByRole("button", { name: "Ver diferenças" }).last().click();
+    await page.locator(".code-lines [data-o='+']").first().waitFor();
+    await shot("code");
   }
   console.log(step, "ok");
 } catch (e) {

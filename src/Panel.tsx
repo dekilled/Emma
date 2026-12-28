@@ -5,9 +5,9 @@ import Files from "./Files";
 import { Field } from "./ui";
 
 type Ask = (a: { text: string; yes: string; run: () => void }) => void;
-type Props = { onPreview: (path: string) => void; projects: Project[]; onProject: (p: Project) => void; project: Project; data: ProjectData; reload: () => Promise<void>; onError: (e: unknown) => void; onClose: () => void; onAsk: Ask };
+type Props = { onPreview: (path: string) => void; projects: Project[]; onProject: (p: Project) => void; project: Project; data: ProjectData; reload: () => Promise<void>; onError: (e: unknown) => void; onClose: () => void; onAsk: Ask; area: string };
 
-const STATUS = { running: "Rodando", done: "Pronta", failed: "Falhou", stopped: "Parada", interrupted: "Interrompida", paused_budget: "Pausada no limite" };
+const STATUS = { running: "Rodando", queued: "Na fila", done: "Pronta", failed: "Falhou", stopped: "Parada", interrupted: "Interrompida", paused_budget: "Pausada no limite" };
 const TABS = ["Memória", "Fichas", "Arquivos", "Tarefas"] as const;
 
 export default function Panel(p: Props) {
@@ -32,7 +32,7 @@ export default function Panel(p: Props) {
       </header>
       <div className="panel-body">
         {p.data.sync_error && <p className="form-error" role="alert">A pasta do projeto não pôde ser atualizada: {p.data.sync_error}</p>}
-        {tab === "Memória" && <MemoryTab {...p} />}
+        {tab === "Memória" && <MemoryTab key={p.area} {...p} />}
         {tab === "Fichas" && <Records {...p} />}
         {tab === "Arquivos" && <Files {...p} />}
         {tab === "Tarefas" && (
@@ -65,13 +65,16 @@ function Auto({ value, onSave, rows = 3, placeholder }: { value: string; onSave:
   );
 }
 
-function MemoryTab({ project, data, reload, onError }: Props) {
+function MemoryTab({ project, data, reload, onError, area }: Props) {
+  // O Code tem a própria memória; as outras áreas veem só o resumo dela.
+  const code = area === "code";
+  const [owner, memory, items] = code ? [`${project.id}:code`, data.code_memory, data.code_items] : [project.id, data.memory, data.items];
   const [novo, setNovo] = useState("");
   const set = (k: keyof Memory) => (v: string) =>
-    call("memory_save", { project_id: project.id, memory: { ...data.memory, [k]: v } }).then(reload).catch(onError);
+    call("memory_save", { project_id: owner, memory: { ...memory, [k]: v } }).then(reload).catch(onError);
   const item = (i: MemoryItem) => call("memory_item_save", { item: i }).then(reload).catch(onError);
   const del = (id: string) => call("delete", { table: "memory_items", id }).then(reload).catch(onError);
-  const list = (done: boolean) => data.items.filter((i) => i.done === done).map((i) => (
+  const list = (done: boolean) => items.filter((i) => i.done === done).map((i) => (
     <li key={i.id} className="check">
       <label><input type="checkbox" checked={i.done} onChange={() => item({ ...i, done: !i.done })} /><span>{i.text}</span></label>
       <button className="icon quiet" aria-label={`Apagar ${i.text}`} onClick={() => del(i.id)}><Trash2 /></button>
@@ -79,18 +82,20 @@ function MemoryTab({ project, data, reload, onError }: Props) {
   ));
   return (
     <>
-      <Field label="Onde paramos"><Auto value={data.memory.where_stopped} onSave={set("where_stopped")} placeholder="A Emma preenche conforme trabalha" /></Field>
-      <Field label="Status"><Auto value={data.memory.status} onSave={set("status")} placeholder="Ainda sem status" /></Field>
+      {project.closed && <p className="dim">Memória fechada: não sai deste workspace.</p>}
+      {code && <p className="dim">Memória do Code. Fora daqui a Emma vê só o que está pronto, o que falta e onde parou.</p>}
+      <Field label="Onde paramos"><Auto value={memory.where_stopped} onSave={set("where_stopped")} placeholder="A Emma preenche conforme trabalha" /></Field>
+      <Field label="Status"><Auto value={memory.status} onSave={set("status")} placeholder="Ainda sem status" /></Field>
       <h3>Pendente</h3>
       <ul className="plain">{list(false)}</ul>
-      <form className="inline" onSubmit={(e) => { e.preventDefault(); if (novo.trim()) { item({ id: "", project_id: project.id, text: novo.trim(), done: false }); setNovo(""); } }}>
+      <form className="inline" onSubmit={(e) => { e.preventDefault(); if (novo.trim()) { item({ id: "", project_id: owner, text: novo.trim(), done: false }); setNovo(""); } }}>
         <input value={novo} onChange={(e) => setNovo(e.target.value)} placeholder="Novo item" aria-label="Novo item pendente" />
         <button className="icon" aria-label="Adicionar item"><Plus /></button>
       </form>
       <h3>Feito</h3>
       <ul className="plain">{list(true)}</ul>
       <Field label="Instruções de trabalho" hint="Combinados que valem para todo o projeto.">
-        <Auto rows={5} value={data.memory.work_instructions} onSave={set("work_instructions")} placeholder="Como vocês combinaram de trabalhar" />
+        <Auto rows={5} value={memory.work_instructions} onSave={set("work_instructions")} placeholder="Como vocês combinaram de trabalhar" />
       </Field>
     </>
   );

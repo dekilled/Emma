@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 pub const MEMORY_FILE: &str = "Memória do projeto.md";
+pub const CODE_FILE: &str = "Memória do Code.md";
 pub const RECORDS_DIR: &str = "Fichas";
 const STATE: &str = "projeto.json";
 
@@ -27,6 +28,10 @@ pub struct Snapshot {
     pub project: Project,
     memory: Memory,
     items: Vec<MemoryItem>,
+    #[serde(default)]
+    code_memory: Memory,
+    #[serde(default)]
+    code_items: Vec<MemoryItem>,
     records: Vec<Record>,
     base_files: Vec<String>,
     conversations: Vec<(Conversation, Vec<Message>)>,
@@ -38,7 +43,7 @@ pub struct Snapshot {
 pub fn is_mirror(path: &str) -> bool {
     let p = path.trim().replace('\\', "/").to_lowercase();
     let p = p.trim_start_matches("./");
-    p == MEMORY_FILE.to_lowercase() || p.starts_with(&format!("{}/", RECORDS_DIR.to_lowercase()))
+    p == MEMORY_FILE.to_lowercase() || p == CODE_FILE.to_lowercase() || p.starts_with(&format!("{}/", RECORDS_DIR.to_lowercase()))
 }
 
 fn hash(s: &str) -> String {
@@ -128,7 +133,7 @@ fn record_text(r: &Record) -> String {
 
 /// Excluir uma ficha pelo explorador também a tira do banco.
 pub fn forget(db: &Db, project_id: &str, path: &str) -> Result<()> {
-    if path.eq_ignore_ascii_case(MEMORY_FILE) {
+    if path.eq_ignore_ascii_case(MEMORY_FILE) || path.eq_ignore_ascii_case(CODE_FILE) {
         return err("Este arquivo é a memória do projeto. Apague os itens pela aba Memória ou editando o texto dele.");
     }
     let (path, inside) = (path.to_lowercase(), format!("{}/", path.to_lowercase()));
@@ -156,28 +161,32 @@ fn from_path(path: &str) -> Option<(String, String, String)> {
 
 pub fn sync(db: &Db, project_id: &str, root: &Path) -> Result<()> {
     let old = read_snapshot(root)?;
-    let mut foreign_memory = false;
+    let code = crate::memory::key(project_id, "code");
+    let memories = [(MEMORY_FILE, project_id), (CODE_FILE, code.as_str())];
+    let mut foreign = vec![];
 
     // De fora para o banco.
-    if let Ok(text) = files::read_text(root, MEMORY_FILE) {
-        let known = old.as_ref().and_then(|o| o.written.get(MEMORY_FILE));
+    for (file, id) in memories {
+        let Ok(text) = files::read_text(root, file) else { continue };
+        let known = old.as_ref().and_then(|o| o.written.get(file));
         if known.is_none_or(|w| w.hash != hash(&text)) {
             let s = parse_memory(&text);
-            foreign_memory = s.is_empty();
-            pull_memory(db, project_id, &s, old.as_ref())?;
+            if s.is_empty() {
+                foreign.push(file);
+            }
+            let was = old.as_ref().map(|o| if file == CODE_FILE { (&o.code_memory, o.code_items.as_slice()) } else { (&o.memory, o.items.as_slice()) });
+            pull_memory(db, id, &s, was)?;
         }
     }
     pull_records(db, project_id, root, old.as_ref())?;
 
     // Do banco para a pasta.
     let records = db.records(project_id)?;
-    let memory = db.memory(project_id)?;
-    let items = db.memory_items(project_id)?;
     let mut want: BTreeMap<String, (String, String)> =
         record_paths(&records).into_iter().map(|(p, r)| (p, (r.id.clone(), record_text(r)))).collect();
-    if !foreign_memory {
-        if let Some(t) = memory_text(&memory, &items) {
-            want.insert(MEMORY_FILE.into(), (String::new(), t));
+    for (file, id) in memories.into_iter().filter(|(f, _)| !foreign.contains(f)) {
+        if let Some(t) = memory_text(&db.memory(id)?, &db.memory_items(id)?) {
+            want.insert(file.into(), (String::new(), t));
         }
     }
     let mut written = BTreeMap::new();
@@ -206,8 +215,10 @@ pub fn sync(db: &Db, project_id: &str, root: &Path) -> Result<()> {
     let snap = Snapshot {
         version: 1,
         project: db.project(project_id)?,
-        memory,
-        items,
+        memory: db.memory(project_id)?,
+        items: db.memory_items(project_id)?,
+        code_memory: db.memory(&code)?,
+        code_items: db.memory_items(&code)?,
         records,
         base_files: db.base_files(project_id)?,
         conversations,
@@ -223,8 +234,8 @@ pub fn sync(db: &Db, project_id: &str, root: &Path) -> Result<()> {
 
 /// Só entra o que mudou no arquivo em relação ao último retrato: o que a Emma mudou no banco
 /// enquanto isso continua valendo.
-fn pull_memory(db: &Db, pid: &str, s: &HashMap<&'static str, String>, old: Option<&Snapshot>) -> Result<()> {
-    let before = old.map(|o| o.memory.clone()).unwrap_or_default();
+fn pull_memory(db: &Db, pid: &str, s: &HashMap<&'static str, String>, old: Option<(&Memory, &[MemoryItem])>) -> Result<()> {
+    let before = old.map(|o| o.0.clone()).unwrap_or_default();
     let mut m = db.memory(pid)?;
     let mut touched = false;
     for (title, was, slot) in [
@@ -262,7 +273,7 @@ fn pull_memory(db: &Db, pid: &str, s: &HashMap<&'static str, String>, old: Optio
     }
     let flat = |t: &str| t.replace('\n', " ").trim().to_string();
     let items = db.memory_items(pid)?;
-    let was = old.map(|o| o.items.as_slice()).unwrap_or(&[]);
+    let was = old.map(|o| o.1).unwrap_or(&[]);
     for (text, done) in &listed {
         let same = was.iter().any(|i| flat(&i.text) == *text && i.done == *done);
         match items.iter().find(|i| flat(&i.text) == *text) {
@@ -333,7 +344,7 @@ fn pull_records(db: &Db, pid: &str, root: &Path, old: Option<&Snapshot>) -> Resu
 pub fn restore(db: &Db, mut s: Snapshot, root: &Path, copy: bool) -> Result<Project> {
     if copy {
         s.project.id = new_id();
-        s.items.iter_mut().for_each(|i| i.id = new_id());
+        s.items.iter_mut().chain(&mut s.code_items).for_each(|i| i.id = new_id());
         s.records.iter_mut().for_each(|r| r.id = new_id());
         for (c, msgs) in &mut s.conversations {
             c.id = new_id();
@@ -344,7 +355,15 @@ pub fn restore(db: &Db, mut s: Snapshot, root: &Path, copy: bool) -> Result<Proj
     let profiles = db.profiles()?;
     let Some(first) = profiles.first() else { return err("Nenhum perfil cadastrado.") };
     let p = db.save_project(&pid, &s.project.name, &s.project.instructions, &root.to_string_lossy())?;
+    let p = db.set_project_kind(&p.id, if s.project.kind == "chat" { "chat" } else { "projeto" })?;
+    let p = db.set_closed(&p.id, s.project.closed)?;
     db.save_memory(&pid, &s.memory)?;
+    let code = crate::memory::key(&pid, "code");
+    db.save_memory(&code, &s.code_memory)?;
+    for i in &mut s.code_items {
+        i.project_id = code.clone();
+        db.save_memory_item(i)?;
+    }
     for i in &mut s.items {
         i.project_id = pid.clone();
         db.save_memory_item(i)?;

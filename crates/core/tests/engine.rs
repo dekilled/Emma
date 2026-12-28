@@ -706,11 +706,11 @@ async fn projeto_volta_da_pasta_do_zip_e_da_mudanca_de_lugar() {
 #[tokio::test]
 async fn banco_da_primeira_versao_abre() {
     let dir = tempfile::tempdir().unwrap();
-    drop(open(dir.path()));
+    open(dir.path()).call("project_create", json!({"name": "Antigo"}));
     let c = rusqlite::Connection::open(dir.path().join("lumna.db")).unwrap();
     let pid: String = c.query_row("SELECT id FROM projects", [], |r| r.get(0)).unwrap();
     c.execute_batch(&format!(
-        "ALTER TABLE records DROP COLUMN story; PRAGMA user_version=1;
+        "ALTER TABLE records DROP COLUMN story; ALTER TABLE projects DROP COLUMN kind; ALTER TABLE projects DROP COLUMN closed; ALTER TABLE tasks DROP COLUMN area; PRAGMA user_version=1;
          INSERT INTO records(id,project_id,kind,name,content) VALUES('r1','{pid}','lugar','Farol','Torre.');"
     )).unwrap();
     drop(c);
@@ -725,6 +725,7 @@ async fn limite_antigo_de_fabrica_vira_dois_dolares() {
         let dir = tempfile::tempdir().unwrap();
         drop(open(dir.path()));
         let c = rusqlite::Connection::open(dir.path().join("lumna.db")).unwrap();
+        c.execute_batch("ALTER TABLE projects DROP COLUMN kind; ALTER TABLE projects DROP COLUMN closed; ALTER TABLE tasks DROP COLUMN area;").unwrap();
         c.pragma_update(None, "user_version", version).unwrap();
         if let Some(v) = saved {
             c.execute("INSERT INTO meta VALUES('task_limit_usd',?1)", [v]).unwrap();
@@ -798,4 +799,231 @@ async fn chave_escrita_nao_chega_ao_modelo() {
     let sent = json!(*bodies.lock().unwrap()).to_string();
     assert!(sent.contains("anotei aqui [chave de API escondida pelo app] e pronto"), "{sent}");
     assert!(!sent.contains("segredo") && !sent.contains("naocadastrada"));
+}
+
+/// Área Chat: conversa solta com pasta própria, um trabalho só e zip limpo no fim.
+#[tokio::test(flavor = "multi_thread")]
+async fn conversa_solta_entrega_o_zip() {
+    let (url, bodies) = server(|_, body| {
+        let last = last_user(body);
+        if is_front(body) && !last.contains("tool_result") {
+            return claude("", &[
+                ("start_work", json!({"say": "Bora!", "title": "Fazer a tela", "brief": "tela"})),
+                ("start_work", json!({"say": "Bora!", "title": "Fazer o resto", "brief": "resto"})),
+            ]);
+        }
+        if last.contains("tool_result") { claude("Pronto.", &[]) } else {
+            claude("", &[("write_file", json!({"path": "index.html", "content": "<h1>oi</h1>"})), ("update_memory", json!({"status": "feito"}))])
+        }
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup(&url);
+    let made = app.call("chat_create", json!({"title": "faz uma calculadora: simples?"}));
+    let (p, c) = (&made["project"], made["conversation"]["id"].as_str().unwrap());
+    assert_eq!(p["kind"], "chat");
+    let front = app.send(c, "faz uma calculadora: simples?");
+    app.wait(c, &front).await;
+    let open_c = app.call("conversation_open", json!({"id": c}));
+    let works: Vec<_> = open_c["tasks"].as_array().unwrap().iter().filter(|t| t["parent_id"] == front.as_str()).collect();
+    assert_eq!(works.len(), 1, "no Chat é um trabalho só");
+    app.wait(c, works[0]["id"].as_str().unwrap()).await;
+    let z = app.call("project_export", json!({"id": p["id"], "clean": true}));
+    let z = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, z.as_str().unwrap()).unwrap();
+    let z = zip::ZipArchive::new(std::io::Cursor::new(z)).unwrap();
+    assert_eq!(z.file_names().collect::<Vec<_>>(), ["index.html"]);
+    let lib = app.call("library", json!({}));
+    assert_eq!((lib.as_array().unwrap().len(), lib[0]["kind"].as_str()), (1, Some("app")));
+    assert!(bodies.lock().unwrap()[0]["system"].to_string().contains("conversa solta"));
+    // Reinstalar: a conversa solta volta como conversa solta.
+    std::fs::remove_file(dir.path().join("lumna.db")).unwrap();
+    let again = open(dir.path()).call("boot", json!({}))["projects"].clone();
+    assert_eq!((again.as_array().unwrap().len(), again[0]["kind"].as_str()), (1, Some("chat")));
+}
+
+/// Área Code: o trabalho termina com um commit só do que ele gravou.
+#[tokio::test(flavor = "multi_thread")]
+async fn code_termina_em_commit() {
+    let (url, _) = worker(|n, _| match n {
+        0 => claude("", &[("edit_file", json!({"path": "app.js", "old_text": "1", "new_text": "2"})), ("update_memory", json!({"status": "ok"}))]),
+        _ => claude("Troquei 1 por 2 em app.js.", &[]),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup(&url);
+    let p = app.call("project_create", json!({"name": "App"}));
+    app.call("file_write", json!({"project_id": p["id"], "path": "app.js", "content": "const n = 1;\n"}));
+    let c = app.conversation(&p);
+    let front = app.call("send", json!({"conversation_id": c, "text": "troca", "profile_id": app.profile("code"), "area": "code"}))["id"].as_str().unwrap().to_string();
+    app.wait(&c, &front).await;
+    let find = || app.call("conversation_open", json!({"id": c}));
+    let w = find()["tasks"].as_array().unwrap().iter().find(|t| t["parent_id"] == front.as_str()).unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(app.wait(&c, &w).await["area"], "code");
+    let acts = find()["actions"].clone();
+    let commit = acts.as_array().unwrap().iter().find(|a| a["tool"] == "commit").expect("sem commit");
+    assert_eq!((commit["ok"].as_bool(), commit["detail"].as_str()), (Some(true), Some("1 arquivo(s), +1 -1")));
+    let g = app.call("git_state", json!({"project_id": p["id"]}));
+    assert_eq!(g["commits"].as_array().unwrap().len(), 2, "o ponto de partida e a mudança");
+    assert_eq!(g["commits"][0]["body"], "Troquei 1 por 2 em app.js.");
+    assert_eq!(g["dirty"], json!([]));
+    let d = app.call("git_diff", json!({"project_id": p["id"], "id": commit["target"]}));
+    assert_eq!(d[0]["path"], "app.js");
+}
+
+/// Code: pedido novo espera o anterior, aceita recado na fila e lê o projeto só quando começa.
+#[tokio::test(flavor = "multi_thread")]
+async fn code_faz_um_pedido_de_cada_vez() {
+    let (url, _) = server(|_, body| {
+        let last = last_user(body);
+        let ask = last.split("</contexto_do_app>").last().unwrap().to_string();
+        let code = |mark: &str| last.split(mark).next().unwrap().rsplit("trabalho ").next().unwrap().trim().to_string();
+        if is_front(body) {
+            if ask.contains("acrescenta") {
+                return claude("", &[("adjust_work", json!({"say": "Anotado.", "work": code("na fila"), "note": "em azul"}))]);
+            }
+            if ask.contains("pausa") {
+                return claude("", &[("pause_work", json!({"say": "Segurei esse.", "work": code("em andamento agora")}))]);
+            }
+            return begin(if ask.contains("primeiro") { "Primeiro" } else { "Segundo" });
+        }
+        if ask.contains("Primeiro") {
+            return R::Hang(vec![claude_start()]);
+        }
+        claude(if ask.contains("em azul") { "Fiz o segundo em azul." } else { "Sem o recado." }, &[])
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup(&url);
+    let p = app.call("project_create", json!({"name": "App"}));
+    let c = app.conversation(&p);
+    let ask = |text: &str| app.call("send", json!({"conversation_id": c, "text": text, "profile_id": app.profile("code"), "area": "code"}))["id"].as_str().unwrap().to_string();
+    let work = |front: &str| app.call("conversation_open", json!({"id": c}))["tasks"].as_array().unwrap().iter().find(|t| t["parent_id"] == front).unwrap().clone();
+    let a = ask("faz o primeiro");
+    app.wait(&c, &a).await;
+    let b = ask("faz o segundo");
+    app.wait(&c, &b).await;
+    assert_eq!((work(&a)["status"].as_str(), work(&b)["status"].as_str()), (Some("running"), Some("queued")));
+    let t = ask("acrescenta: em azul");
+    app.wait(&c, &t).await;
+    assert_eq!(work(&b)["status"], "queued");
+    let t = ask("pausa o que está rodando");
+    app.wait(&c, &t).await;
+    assert_eq!(app.wait(&c, work(&a)["id"].as_str().unwrap()).await["status"], "stopped");
+    for _ in 0..200 {
+        if work(&b)["status"] == "done" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(work(&b)["status"], "done");
+    assert_eq!(app.reply(work(&b)["id"].as_str().unwrap()), "Fiz o segundo em azul.");
+}
+
+/// Uma pasta solta aparece na lista, mas só vira projeto quando a pessoa vincula.
+#[tokio::test]
+async fn workspace_so_entra_quando_ele_vincula() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    let extra = dir.path().join("projetos/Antigo");
+    std::fs::create_dir_all(&extra).unwrap();
+    std::fs::write(extra.join("a.md"), "oi").unwrap();
+    let app = { drop(app); open(dir.path()) };
+    assert_eq!(app.call("boot", json!({}))["projects"], json!([]));
+    let w = app.call("workspaces", json!({}));
+    assert_eq!(w["loose"][0]["name"], "Antigo");
+    let p = app.call("project_create", json!({"name": "Antigo", "folder": w["loose"][0]["path"]}));
+    assert_eq!(app.call("project_open", json!({"id": p["id"]}))["files"][0]["path"], "a.md");
+    assert_eq!(app.call("workspaces", json!({}))["loose"], json!([]));
+}
+
+/// Memória: a geral atravessa, a do Code fica no Code, workspace fechado não sai, e o Chat manda prompt.
+#[tokio::test(flavor = "multi_thread")]
+async fn memoria_atravessa_as_conversas() {
+    let (url, bodies) = server(|_, body| {
+        let last = last_user(body);
+        let ask = last.split("</contexto_do_app>").last().unwrap().to_string();
+        if last.contains("tool_result") {
+            return claude("Certo.", &[]);
+        }
+        if ask.contains("guarda") {
+            return claude("", &[("remember", json!({"add": ["Prefere ser chamado de Capitão"]})), ("update_memory", json!({"status": "status-secreto"}))]);
+        }
+        if ask.contains("procura") {
+            return claude("", &[("search_memory", json!({"query": "tapioca"})), ("look_workspace", json!({"workspace": "Cofre"}))]);
+        }
+        if ask.contains("vira workspace") {
+            return claude("", &[("make_workspace", json!({"say": "Virou!", "name": "Farol", "instructions": "Um app de marés."})), ("update_memory", json!({"status": "ideia guardada"}))]);
+        }
+        if ask.contains("manda") {
+            return claude("", &[("send_to_code", json!({"say": "Mandei pro Code.", "workspace": "aberto", "prompt": "Crie o login."}))]);
+        }
+        claude("Oi!", &[])
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup(&url);
+    let (aberto, cofre) = (app.call("project_create", json!({"name": "Aberto"})), app.call("project_create", json!({"name": "Cofre", "closed": true})));
+    let say = |c: String, text: &'static str, area: &'static str| {
+        let app = &app;
+        async move {
+            let t = app.call("send", json!({"conversation_id": c, "text": text, "profile_id": app.profile("chat"), "area": area}))["id"].as_str().unwrap().to_string();
+            app.wait(&c, &t).await;
+            app.call("conversation_open", json!({"id": c}))["actions"].clone()
+        }
+    };
+    let general = || app.call("general_memory", json!({})).as_array().unwrap().len();
+    // Fechado e Code não alimentam a memória geral.
+    let a = say(app.conversation(&cofre), "guarda isso: tapioca", "projetos").await;
+    assert_eq!((a[0]["ok"].as_bool(), a[1]["ok"].as_bool(), general()), (Some(false), Some(true), 0), "{a}");
+    say(app.conversation(&aberto), "guarda isso", "code").await;
+    assert_eq!(general(), 0);
+    let d = app.call("project_open", json!({"id": aberto["id"]}));
+    assert_eq!((d["memory"]["status"].as_str(), d["code_memory"]["status"].as_str()), (Some(""), Some("status-secreto")));
+    assert!(dir.path().join("projetos/Aberto/Memória do Code.md").exists());
+    // Conversa solta: lembra do que foi dito em outra e não alcança o que é fechado.
+    let chat = || app.call("chat_create", json!({"title": "papo"}))["conversation"]["id"].as_str().unwrap().to_string();
+    say(app.conversation(&aberto), "comi tapioca hoje", "projetos").await;
+    say(chat(), "guarda isso", "chat").await;
+    assert_eq!(general(), 1);
+    let a = say(chat(), "procura a comida", "chat").await;
+    assert_eq!((a[0]["detail"].as_str(), a[1]["ok"].as_bool()), (Some("1 achados"), Some(false)), "{a}");
+    {
+        let b = bodies.lock().unwrap();
+        let ctx = b.iter().rev().map(last_user).find(|l| l.contains("procura a comida")).unwrap();
+        assert!(ctx.contains("Capitão") && ctx.contains("memória fechada"));
+        // O único status à vista é o da outra conversa solta, não o do Code nem o do Cofre.
+        assert_eq!(ctx.matches("status-secreto").count(), 1);
+    }
+    // Pelo nome ele abre o fechado, e aí a conversa também se fecha.
+    let c = chat();
+    let a = say(c.clone(), "procura no Cofre", "chat").await;
+    assert_eq!(a[1]["ok"], true, "{a}");
+    let a = say(c, "guarda isso", "chat").await;
+    assert_eq!((a.as_array().unwrap().iter().filter(|x| x["tool"] == "remember" && x["ok"] == true).count(), general()), (0, 1), "{a}");
+    // A ideia vira workspace por conversa.
+    let c = chat();
+    let a = say(c.clone(), "isso vira workspace", "chat").await;
+    assert_eq!((a[0]["ok"].as_bool(), a[1]["ok"].as_bool()), (Some(true), Some(true)), "{a}");
+    let boot = app.call("boot", json!({}));
+    let farol = boot["projects"].as_array().unwrap().iter().find(|p| p["name"] == "Farol").unwrap();
+    assert_eq!((farol["kind"].as_str(), farol["instructions"].as_str()), (Some("projeto"), Some("Um app de marés.")));
+    assert!(dir.path().join("projetos/Farol/Memória do projeto.md").exists());
+    let a = say(chat(), "manda pro code", "chat").await;
+    assert_eq!(a[0]["ok"], true, "{a}");
+    let d = app.call("project_open", json!({"id": aberto["id"]}));
+    assert!(d["tasks"].as_array().unwrap().iter().any(|t| t["area"] == "code" && t["request"] == "Crie o login."));
+    // Reinstalar: a memória geral e o cadeado voltam da pasta.
+    app.call("project_open", json!({"id": cofre["id"]}));
+    drop(app);
+    std::fs::remove_file(dir.path().join("lumna.db")).unwrap();
+    let app = open(dir.path());
+    assert_eq!(app.call("general_memory", json!({}))[0]["text"], "Prefere ser chamado de Capitão");
+    let boot = app.call("boot", json!({}));
+    assert!(boot["projects"].as_array().unwrap().iter().any(|p| p["name"] == "Cofre" && p["closed"] == true));
+    let d = app.call("project_open", json!({"id": aberto["id"]}));
+    assert_eq!(d["code_memory"]["status"], "status-secreto");
 }

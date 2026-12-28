@@ -1,33 +1,48 @@
-import { FolderPlus, Menu, MessageSquarePlus, PanelRight, Play, Settings as Gear, Trash2, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { EllipsisVertical, FolderOpen, FolderPlus, History, LayoutGrid, Link2, MessageSquarePlus, PanelRight, Play, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Action, Boot, call, Conversation, filesHidden, ConversationData, keepAlive, onEvent, useDocuments, Project, ProjectData, Task, usd } from "./api";
 import Chat from "./Chat";
-import { OpenFile } from "./Files";
+import Dots, { Area } from "./Dots";
+import Files, { OpenFile } from "./Files";
+import Git from "./Git";
+import { loadLook, LookPage, Wallpaper } from "./look";
+import { Central, Library, Page, PageName, ProjectList } from "./Pages";
 import Panel from "./Panel";
 import Preview from "./Preview";
-import { ProjectForm, Settings } from "./Settings";
+import { LinkWorkspace, ProjectForm, Section, SECTIONS, Settings } from "./Settings";
 import { Confirm, useBack } from "./ui";
 
 export type Live = Record<string, { text?: string; activity?: string }>;
+type Opened = { project: Project; path: string };
+const kindOf = (a: Area) => (a === "chat" ? "chat" : "projeto");
 
 export default function App() {
   const [boot, setBoot] = useState<Boot>();
+  const [area, setArea] = useState<Area>("chat");
+  const [page, setPage] = useState<PageName | null>(null);
+  const [section, setSection] = useState<Section>();
+  const [look, setLook] = useState(loadLook);
   const [project, setProject] = useState<Project>();
   const [data, setData] = useState<ProjectData>();
   const [conv, setConv] = useState<Conversation>();
   const [chat, setChat] = useState<ConversationData>();
   const [live, setLive] = useState<Live>({});
   const [running, setRunning] = useState<Record<string, Task>>({});
-  const [view, setView] = useState<"menu" | "panel" | "settings" | "project" | null>(null);
+  const [view, setView] = useState<"menu" | "panel" | "project" | "link" | "more" | null>(null);
+  const [tab, setTab] = useState<"chat" | "files" | "diff">("chat");
+  const [commit, setCommit] = useState<string>();
   const [editing, setEditing] = useState<Project>();
   const [ask, setAsk] = useState<{ text: string; yes: string; run: () => void }>();
-  const [preview, setPreview] = useState("");
-  const [reading, setReading] = useState("");
+  const [preview, setPreview] = useState<Opened>();
+  const [reading, setReading] = useState<Opened>();
   const [error, setError] = useState("");
   const ids = useRef<{ project?: string; conv?: string }>({});
   ids.current = { project: project?.id, conv: conv?.id };
 
   const fail = useCallback((e: unknown) => setError(String(e)), []);
+  // Sem projeto aberto, Projetos e Code mostram a lista.
+  const shown = page ?? (area !== "chat" && !project ? "list" : null);
+  useBack(page !== null, () => setPage(null));
   useBack(view !== null, () => setView(null));
 
   const loadBoot = useCallback(async () => {
@@ -52,23 +67,30 @@ export default function App() {
       setChat(undefined);
       if (!keepView) setView(null);
       if (c) {
-        localStorage.setItem("conv", c.id);
+        localStorage.setItem(`conv:${c.project_id}`, c.id);
         await loadChat(c.id).catch(fail);
       }
     },
     [loadChat, fail],
   );
   const openProject = useCallback(
-    async (p: Project, convId?: string | null, keepView = false) => {
-      ids.current.project = p.id;
+    async (p?: Project, keepView = false) => {
+      ids.current.project = p?.id;
       setProject(p);
       setData(undefined);
-      localStorage.setItem("project", p.id);
+      setCommit(undefined);
+      if (!p) return openConv(undefined, keepView);
+      localStorage.setItem(p.kind === "chat" ? "chat" : "project", p.id);
       const d = await loadProject(p.id);
-      await openConv(d.conversations.find((c) => c.id === convId) ?? d.conversations[0], keepView);
+      const last = localStorage.getItem(`conv:${p.id}`) ?? localStorage.getItem("conv");
+      if (ids.current.project === p.id) await openConv(d.conversations.find((c) => c.id === last) ?? d.conversations[0], keepView);
     },
     [loadProject, openConv],
   );
+  const last = useCallback((b: Boot, a: Area) => {
+    const id = localStorage.getItem(a === "chat" ? "chat" : "project");
+    return b.projects.find((p) => p.id === id && p.kind === kindOf(a));
+  }, []);
 
   const start = useCallback(
     () =>
@@ -76,11 +98,13 @@ export default function App() {
         .catch(fail)
         .then(loadBoot)
         .then((b) => {
-        const last = b.projects.find((p) => p.id === localStorage.getItem("project")) ?? b.projects[0];
-        if (last) return openProject(last, localStorage.getItem("conv"));
-      })
-      .catch(fail),
-    [loadBoot, openProject, fail],
+          const first = b.projects.find((p) => p.kind === "projeto");
+          const a = (localStorage.getItem("area") as Area | null) ?? (first ? "projetos" : "chat");
+          setArea(a);
+          return openProject(last(b, a) ?? (a === "chat" ? undefined : first), true);
+        })
+        .catch(fail),
+    [loadBoot, openProject, last, fail],
   );
   useEffect(() => {
     start();
@@ -109,19 +133,30 @@ export default function App() {
       } else if (e.type === "action") {
         const add = (a: Action) => setChat((c) => (c && c.tasks.some((t) => t.id === a.task_id) ? { ...c, actions: [...c.actions, a] } : c));
         add(e.action);
+      } else if (e.type === "project") {
+        // A conversa solta virou workspace: a tela vai junto, sem perder o lugar.
+        loadBoot().catch(fail);
+        localStorage.removeItem("chat");
+        if (e.project.id === project) {
+          localStorage.setItem("project", e.project.id);
+          localStorage.setItem("area", "projetos");
+          setProject(e.project);
+          setArea("projetos");
+        }
       } else if (e.type === "memory") {
         if (e.project_id === project) loadProject(project).catch(fail);
       } else {
         const t = e.task;
+        const open = t.status === "running" || t.status === "queued";
         setChat((c) => c && { ...c, tasks: c.tasks.map((x) => (x.id === t.id ? t : x)) });
         setRunning((r) => {
           const n = { ...r };
-          if (t.status === "running") n[t.id] = t;
+          if (open) n[t.id] = t;
           else delete n[t.id];
           return n;
         });
-        if (t.status === "running" && t.parent_id && t.conversation_id === conv) loadChat(conv).catch(fail);
-        if (t.status !== "running") {
+        if (open && t.parent_id && t.conversation_id === conv) loadChat(conv).catch(fail);
+        if (!open) {
           const done = () => setLive(({ [t.id]: _, ...rest }) => rest);
           if (t.conversation_id === conv) loadChat(conv).then(done, fail);
           else done();
@@ -130,10 +165,39 @@ export default function App() {
       }
     });
     return () => void off.then((f) => f());
-  }, [loadChat, loadProject, fail]);
+  }, [loadBoot, loadChat, loadProject, fail]);
 
-  const busy = Object.keys(running).length;
+  const works = Object.values(running);
+  const busy = works.length;
+  const working = useMemo(() => new Set(Object.values(running).map((t) => t.project_id)), [running]);
   useEffect(() => keepAlive(busy > 0), [busy > 0]);
+
+  /** Troca de área e volta ao último lugar dela. Repetir a área mostra a lista. */
+  const go = useCallback(
+    (a: Area) => {
+      if (!boot) return;
+      setView(null);
+      if (a === area && !page && a !== "chat") return setPage("list");
+      setArea(a);
+      setPage(null);
+      setTab("chat");
+      localStorage.setItem("area", a);
+      if (!project || project.kind !== kindOf(a)) openProject(last(boot, a)).catch(fail);
+    },
+    [boot, area, page, project, openProject, last, fail],
+  );
+  /** Abre um projeto ou uma conversa solta, na área certa. */
+  const enter = useCallback(
+    (p: Project) => {
+      const a: Area = p.kind === "chat" ? "chat" : area === "code" ? "code" : "projetos";
+      setArea(a);
+      localStorage.setItem("area", a);
+      setPage(null);
+      openProject(p).catch(fail);
+    },
+    [area, openProject, fail],
+  );
+  const show = (p: Project, path: string) => (/\.html?$/i.test(path) ? setPreview({ project: p, path }) : setReading({ project: p, path }));
 
   async function newConv(): Promise<Conversation> {
     const c = await call<Conversation>("conversation_create", { project_id: project!.id, profile_id: conv?.profile_id });
@@ -141,23 +205,31 @@ export default function App() {
     await openConv(c);
     return c;
   }
+  const fresh = () => (area === "chat" ? openProject(undefined) : newConv().then(() => {})).catch(fail);
 
-  async function send(text: string, profile_id: string) {
-    const c = conv ?? (await newConv());
-    const t = await call<Task>("send", { conversation_id: c.id, text, profile_id });
+  async function send(text: string, profile_id: string, to = project) {
+    let p = to, c = to && to.id === project?.id ? conv : undefined;
+    if (!p) {
+      const made = await call<{ project: Project; conversation: Conversation }>("chat_create", { title: text });
+      [p, c] = [made.project, made.conversation];
+      ids.current = { project: p.id, conv: c.id };
+      setProject(p);
+      setConv(c);
+      localStorage.setItem("chat", p.id);
+      await loadBoot();
+    } else if (!c) c = await call<Conversation>("conversation_create", { project_id: p.id, profile_id });
+    if (!c) return;
+    ids.current.conv = c.id;
+    const t = await call<Task>("send", { conversation_id: c.id, text, profile_id, area });
     setRunning((r) => ({ ...r, [t.id]: t }));
     // A tarefa pode terminar antes desta resposta chegar; recarregar traz o estado real.
-    await Promise.all([loadChat(c.id), loadProject(project!.id)]);
+    await Promise.all([loadChat(c.id), loadProject(p.id)]);
     setConv({ ...c, profile_id, title: c.title || text.slice(0, 48) });
     const now = await call<ConversationData>("conversation_open", { id: c.id });
     if (now.tasks.find((x) => x.id === t.id)?.status !== "running") {
       setRunning(({ [t.id]: _, ...rest }) => rest);
       if (ids.current.conv === c.id) setChat(now);
     }
-  }
-
-  async function resume(t: Task, extra_usd: number) {
-    await call("task_resume", { id: t.id, extra_usd });
   }
 
   function removeConv(c: Conversation) {
@@ -172,21 +244,29 @@ export default function App() {
     });
   }
   function removeProject(p: Project) {
+    const solta = p.kind === "chat";
     setAsk({
-      text: `Tirar o projeto "${p.name}" da lista? A pasta continua no aparelho: ${p.folder}`,
-      yes: "Tirar projeto",
+      text: `Tirar ${solta ? "a conversa" : "o projeto"} "${p.name}" da lista? A pasta continua no aparelho: ${p.folder}`,
+      yes: solta ? "Tirar conversa" : "Tirar projeto",
       run: async () => {
         await call("project_delete", { id: p.id });
         setView(null);
-        const b = await loadBoot();
-        if (b.projects[0]) await openProject(b.projects[0]);
-        else {
-          setProject(undefined);
-          setData(undefined);
-          openConv(undefined);
-        }
+        await loadBoot();
+        if (project?.id === p.id) await openProject(undefined);
       },
     });
+  }
+  /** Abre no Code o workspace para onde o Chat mandou um pedido. */
+  async function toCode(name: string) {
+    const b = await loadBoot();
+    const p = b.projects.find((p) => p.kind !== "chat" && p.name === name);
+    if (!p) return;
+    setArea("code");
+    localStorage.setItem("area", "code");
+    localStorage.removeItem(`conv:${p.id}`);
+    localStorage.removeItem("conv");
+    setTab("chat");
+    await openProject(p);
   }
 
   // O app do projeto é o index.html mais perto da raiz.
@@ -194,93 +274,173 @@ export default function App() {
 
   if (!boot) return <div className="splash">{error || "Abrindo o Lumna"}</div>;
 
+  const reload = () => loadBoot().then(() => {});
+  const reloadProject = async () => { if (project) await loadProject(project.id); };
+  const at = (p: Project) => boot.activity[p.id] ?? p.updated_at;
+  const recent = [...boot.projects].sort((a, b) => at(b).localeCompare(at(a)));
+  const chats = recent.filter((p) => p.kind === "chat");
+  const projects = recent.filter((p) => p.kind !== "chat");
+  const nav = <Dots area={area} onPick={go} />;
+  const back = () => setPage(null);
+  const settings = (s?: Section) => { setSection(s); setPage("settings"); };
+  const here = works.filter((t) => t.project_id === project?.id && t.parent_id);
+  const queued = here.filter((t) => t.status === "queued").length;
+  const doing = here.length - queued;
+  const status = [doing && (doing === 1 ? "1 trabalho rodando" : `${doing} trabalhos rodando`), queued && `${queued} na fila`].filter(Boolean).join(", ");
+  const quiet = (p: Project) => working.has(p.id) && <span className="phases" role="img" aria-label="Trabalhando" />;
+
+  const talk = (
+    <Chat key={`${area === "code"}:${conv?.id ?? "new"}`} boot={boot} conv={conv} data={chat} live={live} onSend={send}
+      onResume={(t, x) => call("task_resume", { id: t.id, extra_usd: x }).catch(fail)} onStop={(t) => call("task_stop", { id: t.id }).catch(fail)}
+      onSettings={() => settings("models")} area={area} project={project} info={data} nav={nav} onError={fail} reload={reload}
+      onCode={(w) => toCode(w).catch(fail)}
+      onCommit={(id) => { if (area !== "code") { setArea("code"); localStorage.setItem("area", "code"); } setCommit(id); setTab("diff"); }}
+      onOpen={(p) => project && show(project, p)}
+      bar={project && site && area !== "chat" && (
+        <div className="run"><button className="primary" onClick={() => setPreview({ project, path: site })}><Play /> {area === "code" ? "Rodar projeto" : "Executar projeto"}</button></div>
+      )} />
+  );
+
   return (
-    <div className="app" data-view={view ?? ""}>
+    <div className="app" data-view={view ?? ""} data-area={area}>
+      <Wallpaper look={look} />
       <aside className="side">
         <div className="brand">
-          <span className="moon" aria-hidden />
-          <span className="name">Lumna</span>
+          <button className="home" onClick={() => { setView(null); setPage("central"); }}><span className="moon" aria-hidden /><span className="name">Lumna</span></button>
           <button className="icon only-small" aria-label="Fechar menu" onClick={() => setView(null)}><X /></button>
         </div>
-        <div className="side-head">
-          <h2>Projetos</h2>
-          <button className="icon" aria-label="Novo projeto" title="Novo projeto" onClick={() => { setEditing(undefined); setView("project"); }}>
-            <FolderPlus />
-          </button>
-        </div>
-        <nav className="list projects">
-          {boot.projects.map((p) => (
-            <button key={p.id} className="row" aria-current={p.id === project?.id} onClick={() => openProject(p).catch(fail)}>
-              {p.name}
-            </button>
-          ))}
-        </nav>
-        {project && (
+        {area === "chat" ? (
           <>
             <div className="side-head">
               <h2>Conversas</h2>
-              <button className="icon" aria-label="Nova conversa" title="Nova conversa" onClick={() => newConv().catch(fail)}>
-                <MessageSquarePlus />
-              </button>
+              <button className="icon" aria-label="Nova conversa" title="Nova conversa" onClick={() => { back(); fresh(); }}><MessageSquarePlus /></button>
             </div>
             <nav className="list grow">
-              {data?.conversations.map((c) => (
-                <div key={c.id} className="row-wrap">
-                  <button className="row" aria-current={c.id === conv?.id} onClick={() => openConv(c)}>
-                    {Object.values(running).some((t) => t.conversation_id === c.id) && <span className="phases" role="img" aria-label="Trabalhando" />}
-                    {c.title || "Nova conversa"}
-                  </button>
-                  <button className="icon quiet" aria-label={`Tirar conversa ${c.title}`} onClick={() => removeConv(c)}><Trash2 /></button>
+              {chats.map((p) => (
+                <div key={p.id} className="row-wrap">
+                  <button className="row" aria-current={p.id === project?.id} onClick={() => enter(p)}>{quiet(p)}{p.name}</button>
+                  <button className="icon quiet" aria-label={`Tirar conversa ${p.name}`} title="Tirar da lista" onClick={() => removeProject(p)}><Trash2 /></button>
                 </div>
               ))}
             </nav>
           </>
+        ) : (
+          <>
+            <button className="row all" onClick={() => { setView(null); setPage("list"); }}><FolderOpen /> Todos os projetos</button>
+            {project && (
+              <>
+                <div className="side-head">
+                  <h2>{project.name}</h2>
+                  <button className="icon" aria-label="Nova conversa" title="Nova conversa" onClick={() => { back(); fresh(); }}><MessageSquarePlus /></button>
+                </div>
+                <nav className="list grow">
+                  {data?.conversations.map((c) => (
+                    <div key={c.id} className="row-wrap">
+                      <button className="row" aria-current={c.id === conv?.id} onClick={() => { back(); openConv(c); }}>
+                        {works.some((t) => t.conversation_id === c.id) && <span className="phases" role="img" aria-label="Trabalhando" />}
+                        {c.title || "Nova conversa"}
+                      </button>
+                      <button className="icon quiet" aria-label={`Tirar conversa ${c.title}`} onClick={() => removeConv(c)}><Trash2 /></button>
+                    </div>
+                  ))}
+                </nav>
+              </>
+            )}
+          </>
         )}
-        <footer className="side-foot">
-          <span>{data ? `${usd(data.spending.month)} neste mês` : ""}</span>
-          <button className="icon" aria-label="Configurações" title="Configurações" onClick={() => setView("settings")}><Gear /></button>
-        </footer>
+        <footer className="side-foot">{data ? `${usd(data.spending.month)} neste mês` : ""}</footer>
       </aside>
 
       <main className="main">
-        <header className="top">
-          <button className="icon only-small" aria-label="Abrir menu" onClick={() => setView("menu")}><Menu /></button>
-          <button className="title" disabled={!project} onClick={() => { setEditing(project); setView("project"); }}>
-            <strong>{project?.name ?? "Lumna"}</strong>
-            <small>{busy > 0 ? (busy === 1 ? "1 tarefa rodando" : `${busy} tarefas rodando`) : conv?.title || "Nova conversa"}</small>
-          </button>
-          {site && <button className="use" onClick={() => setPreview(site)}><Play /> Abrir app</button>}
-          <button className="icon" aria-label="Memória e arquivos" title="Memória e arquivos" onClick={() => setView(view === "panel" ? null : "panel")}><PanelRight /></button>
-        </header>
         {error && (
           <div className="alert" role="alert">
             {error}
             <button className="icon" aria-label="Fechar aviso" onClick={() => setError("")}><X /></button>
           </div>
         )}
-        {project ? (
-          <Chat key={conv?.id ?? "new"} boot={boot} conv={conv} data={chat} live={live} onSend={send} onResume={(t, x) => resume(t, x).catch(fail)}
-            onStop={(t) => call("task_stop", { id: t.id }).catch(fail)} onSettings={() => setView("settings")}
-            files={data?.files.map((f) => f.path) ?? []} onOpen={(p) => (/\.html?$/i.test(p) ? setPreview(p) : setReading(p))} reload={() => loadBoot().then(() => {})} />
-        ) : (
-          <div className="empty"><p>Crie um projeto para começar.</p><button className="primary" onClick={() => setView("project")}>Novo projeto</button></div>
+        {shown === "central" && (
+          <Central look={look} nav={nav} busy={!!recent[0] && working.has(recent[0].id)} last={recent[0] && { project: recent[0], at: at(recent[0]) }}
+            onResume={() => enter(recent[0])}
+            onGo={(to) => {
+              if (to === "chat" || to === "code") return go(to);
+              if (to === "list") { setArea("projetos"); localStorage.setItem("area", "projetos"); if (project?.kind === "chat") openProject(last(boot, "projetos")).catch(fail); }
+              setSection(undefined);
+              setPage(to);
+            }} />
+        )}
+        {shown === "list" && (
+          <Page title={area === "code" ? "Code" : "Projetos"} nav={nav} onBack={() => (project && page ? back() : setPage("central"))} onCentral={() => setPage("central")}
+            action={
+              <span className="more">
+                <button className="icon" aria-label="Opções de projetos" aria-expanded={view === "more"} onClick={() => setView(view === "more" ? null : "more")}><EllipsisVertical /></button>
+                {view === "more" && (
+                  <span className="pop">
+                    <button onClick={() => { setEditing(undefined); setView("project"); }}><FolderPlus /> Novo projeto</button>
+                    <button onClick={() => setView("link")}><Link2 /> Vincular workspace</button>
+                  </span>
+                )}
+              </span>
+            }>
+            <ProjectList projects={projects} activity={boot.activity} working={working} onOpen={enter} onRun={show} onError={fail}
+              onNew={() => { setEditing(undefined); setView("project"); }} onLink={() => setView("link")} />
+          </Page>
+        )}
+        {shown === "library" && <Page title="Biblioteca" nav={nav} onBack={() => setPage("central")}><Library projects={boot.projects} onOpen={show} onError={fail} /></Page>}
+        {shown === "look" && <Page title="Personalização" nav={nav} onBack={() => setPage("central")}><LookPage look={look} onChange={setLook} /></Page>}
+        {shown === "settings" && (
+          <Page title={SECTIONS.find((s) => s.key === section)?.name ?? "Configurações"} nav={nav} onBack={() => (section ? setSection(undefined) : setPage("central"))} onCentral={() => setPage("central")}>
+            <Settings boot={boot} section={section} onSection={setSection} reload={reload} onAsk={setAsk} />
+          </Page>
+        )}
+        {!shown && (
+          <>
+            <header className="top">
+              <button className="icon" aria-label="Central" title="Central" onClick={() => setPage("central")}><LayoutGrid /></button>
+              <button className="title" disabled={!project || area === "chat"} onClick={() => { setEditing(project); setView("project"); }}>
+                <strong>{project?.name ?? "Nova conversa"}</strong>
+                {(status || area !== "chat") && <small>{status || conv?.title || "Nova conversa"}</small>}
+              </button>
+              {area === "chat" && project && <button className="icon" aria-label="Nova conversa" title="Nova conversa" onClick={fresh}><MessageSquarePlus /></button>}
+              <button className="icon only-small" aria-label="Conversas" title="Conversas" onClick={() => setView("menu")}><History /></button>
+              {project && (area !== "chat" || !!data?.files.length) && <button className="icon" aria-label="Memória e arquivos" title="Memória e arquivos" onClick={() => setView(view === "panel" ? null : "panel")}><PanelRight /></button>}
+            </header>
+            {area !== "code" ? talk : project && (
+              <div className="code" data-tab={tab}>
+                <div className="tabs" role="tablist" aria-label="Code">
+                  {([["chat", "Conversa"], ["files", "Arquivos"], ["diff", "Diferenças"]] as const).map(([k, n]) => <button key={k} role="tab" data-tab={k} aria-selected={tab === k} onClick={() => setTab(k)}>{n}</button>)}
+                </div>
+                <div className="code-chat">{talk}</div>
+                <div className="code-side">
+                  {data && (tab === "diff"
+                    ? <Git project={project} version={data} pick={commit} onPick={setCommit} onOpen={(p) => setReading({ project, path: p })} onError={fail} />
+                    : <Files project={project} data={data} reload={reloadProject} onError={fail} onPreview={(path) => setPreview({ project, path })} />)}
+                </div>
+                {tab !== "chat" && <footer className="page-nav narrow">{nav}</footer>}
+              </div>
+            )}
+          </>
         )}
       </main>
 
       {view === "panel" && project && data && (
-        <Panel key={project.id} onPreview={setPreview} projects={boot.projects} onProject={(p) => openProject(p, null, true).catch(fail)} project={project} data={data} reload={() => loadProject(project.id).then(() => {})} onError={fail} onClose={() => setView(null)} onAsk={setAsk} />
+        <Panel key={project.id} area={area} onPreview={(path) => setPreview({ project, path })} projects={boot.projects.filter((p) => p.kind === project.kind)} onProject={(p) => openProject(p, true).catch(fail)} project={project} data={data} reload={reloadProject} onError={fail} onClose={() => setView(null)} onAsk={setAsk} />
       )}
       {view && <div className="scrim" onClick={() => setView(null)} />}
-      {view === "settings" && <Settings boot={boot} reload={() => loadBoot().then(() => {})} onClose={() => setView(null)} onAsk={setAsk} />}
       {view === "project" && (
         <ProjectForm project={editing} onClose={() => setView(null)} onDelete={editing && (() => removeProject(editing))}
-          onSaved={async (p) => { await loadBoot(); setView(null); if (editing) setProject(p); else await openProject(p); }} />
+          onSaved={async (p) => { await loadBoot(); setView(null); if (editing) setProject(p); else enter(p); }} />
       )}
-      {reading && project && (
-        <OpenFile project={project} path={reading} reload={() => loadProject(project.id).then(() => {})} onError={fail} onClose={() => setReading("")} />
+      {view === "link" && <LinkWorkspace onClose={() => setView(null)} onSaved={async (p) => { await loadBoot(); setView(null); enter(p); }} />}
+      {reading && (
+        <OpenFile project={reading.project} path={reading.path} reload={reloadProject} onError={fail} onClose={() => setReading(undefined)} />
       )}
-      {preview && project && (
-        <Preview project={project} path={preview} onClose={() => setPreview("")} onFix={(t) => send(t, conv?.profile_id ?? boot.profiles[0].id)} />
+      {preview && (
+        <Preview project={preview.project} path={preview.path} onClose={() => setPreview(undefined)}
+          onFix={async (t) => {
+            const p = preview.project;
+            if (p.id !== project?.id) { setPage(null); setArea(p.kind === "chat" ? "chat" : "projetos"); await openProject(p); }
+            await send(t, conv?.profile_id ?? boot.profiles[0].id, p);
+          }} />
       )}
       {ask && <Confirm text={ask.text} yes={ask.yes} onNo={() => setAsk(undefined)} onYes={async () => { const r = ask.run; setAsk(undefined); try { await r(); } catch (e) { fail(e); } }} />}
     </div>

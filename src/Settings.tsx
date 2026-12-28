@@ -1,9 +1,9 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile } from "@tauri-apps/plugin-fs";
-import { FileDown, FileUp, Plus } from "lucide-react";
-import { FormEvent, useState } from "react";
-import { Boot, call, isAndroid, Model, Profile, Project, Provider } from "./api";
-import { pickedName, toB64 } from "./Files";
+import { Brain, FileDown, FileUp, Folder, Gauge, HardDrive, KeyRound, Plus, Sparkles, Trash2 } from "lucide-react";
+import { FormEvent, useEffect, useState } from "react";
+import { Boot, call, filesHidden, isAndroid, MemoryItem, Model, Profile, Project, Provider } from "./api";
+import { pickedName, ShowFolder, toB64 } from "./Files";
 import { Field, Sheet } from "./ui";
 
 type Ask = (a: { text: string; yes: string; run: () => void }) => void;
@@ -69,13 +69,21 @@ export function ImportProvider({ reload }: { reload: () => Promise<void> }) {
   );
 }
 
-export function Settings({ boot, reload, onClose, onAsk }: { boot: Boot; reload: () => Promise<void>; onClose: () => void; onAsk: Ask }) {
+export type Section = "models" | "emma" | "memory" | "limits" | "storage";
+export const SECTIONS: { key: Section; name: string; hint: string; icon: typeof Plus }[] = [
+  { key: "models", name: "Modelos e chaves", hint: "Provedores, preços e importação", icon: KeyRound },
+  { key: "emma", name: "Instruções da Emma", hint: "Personalidade, modelo e esforço de cada perfil", icon: Sparkles },
+  { key: "memory", name: "Memória geral", hint: "O que a Emma lembra em todas as conversas", icon: Brain },
+  { key: "limits", name: "Limites", hint: "Gasto por trabalho e tempo de espera", icon: Gauge },
+  { key: "storage", name: "Armazenamento", hint: "Onde seus projetos ficam", icon: HardDrive },
+];
+
+export function Settings({ boot, section, onSection, reload, onAsk }: { boot: Boot; section?: Section; onSection: (s: Section) => void; reload: () => Promise<void>; onAsk: Ask }) {
   const [adding, setAdding] = useState(false);
   const [round, setRound] = useState(0);
-  return (
-    <Sheet title="Configurações" onClose={onClose}>
-      <section>
-        <h2>Provedores e chaves</h2>
+  if (section === "models")
+    return (
+      <>
         <p className={boot.vault.persistent ? "dim" : "note warn"}>{boot.vault.text}</p>
         <p className="dim">Importe de um arquivo .md ou .xml com nome, provedor e chave, ou preencha abaixo.</p>
         <ImportProvider reload={async () => { await reload(); setRound((n) => n + 1); }} />
@@ -85,14 +93,56 @@ export function Settings({ boot, reload, onClose, onAsk }: { boot: Boot; reload:
         ) : (
           <button onClick={() => setAdding(true)}><Plus /> Outro provedor</button>
         )}
-      </section>
-      <section>
-        <h2>Perfis</h2>
+      </>
+    );
+  if (section === "emma")
+    return (
+      <>
         <p className="dim">O perfil muda a voz, o modelo e o esforço. Todos conversam, escrevem arquivos e atualizam a memória.</p>
         {boot.profiles.map((p) => <ProfileCard key={p.id} p={p} boot={boot} reload={reload} />)}
-      </section>
-      <Limits boot={boot} reload={reload} />
-    </Sheet>
+      </>
+    );
+  if (section === "memory") return <General />;
+  if (section === "limits") return <Limits boot={boot} reload={reload} />;
+  if (section === "storage")
+    return (
+      <>
+        {filesHidden() && <ShowFolder />}
+        <p className="dim">Cada projeto e cada conversa solta tem a própria pasta, com arquivos comuns que qualquer explorador abre.</p>
+        <ul className="plain">
+          {boot.projects.map((p) => <li key={p.id} className="task"><span>{p.name}</span><small className="path">{p.folder}</small></li>)}
+        </ul>
+      </>
+    );
+  return (
+    <ul className="plain tiles">
+      {SECTIONS.map(({ key, name, hint, icon: Icon }) => (
+        <li key={key} className="tile"><button className="open" onClick={() => onSection(key)}><Icon /><span className="grow"><b>{name}</b><small>{hint}</small></span></button></li>
+      ))}
+    </ul>
+  );
+}
+
+function General() {
+  const [items, setItems] = useState<MemoryItem[]>();
+  const [text, setText] = useState("");
+  const [error, setError] = useState("");
+  const load = () => call<MemoryItem[]>("general_memory").then(setItems, (e) => setError(String(e)));
+  useEffect(() => { load(); }, []);
+  const run = (f: Promise<unknown>) => f.then(load).catch((e) => setError(String(e)));
+  return (
+    <>
+      <p className="dim">Vale em todas as conversas, inclusive novas. A Emma guarda o que você conta para ela, menos no Code e nos workspaces de memória fechada.</p>
+      <form className="inline" onSubmit={(e) => { e.preventDefault(); if (text.trim()) { run(call("memory_item_save", { item: { id: "", project_id: "geral", text: text.trim(), done: false } })); setText(""); } }}>
+        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Algo para ela lembrar sempre" aria-label="Nova lembrança" />
+        <button className="icon" aria-label="Guardar lembrança"><Plus /></button>
+      </form>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <ul className="plain">
+        {items?.map((i) => <li key={i.id} className="check"><span className="grow">{i.text}</span><button className="icon quiet" aria-label={`Esquecer ${i.text}`} onClick={() => run(call("delete", { table: "memory_items", id: i.id }))}><Trash2 /></button></li>)}
+      </ul>
+      {items && !items.length && <p className="dim">Nada guardado ainda.</p>}
+    </>
   );
 }
 
@@ -101,17 +151,14 @@ function Limits({ boot, reload }: { boot: Boot; reload: () => Promise<void> }) {
   const [idle, setIdle] = useState(String(boot.idle_secs));
   const { run, note } = useSave(reload);
   return (
-    <section>
-      <h2>Limites</h2>
-      <form className="stack" onSubmit={(e) => { e.preventDefault(); run(() => call("settings_save", { task_limit_usd: num(limit), idle_secs: num(idle) })); }}>
-        <div className="grid">
-          <Field label="Gasto por tarefa (US$)" hint="Ao chegar perto, a Emma pausa e pergunta."><input inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} /></Field>
-          <Field label="Espera sem resposta (segundos)" hint="Depois disso, tenta de novo e avisa."><input inputMode="numeric" value={idle} onChange={(e) => setIdle(e.target.value)} /></Field>
-        </div>
-        {note}
-        <div className="buttons"><button className="primary">Salvar limites</button></div>
-      </form>
-    </section>
+    <form className="stack" onSubmit={(e) => { e.preventDefault(); run(() => call("settings_save", { task_limit_usd: num(limit), idle_secs: num(idle) })); }}>
+      <div className="grid">
+        <Field label="Gasto por trabalho (US$)" hint="Ao chegar perto, a Emma pausa e pergunta."><input inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} /></Field>
+        <Field label="Espera sem resposta (segundos)" hint="Depois disso, tenta de novo e avisa."><input inputMode="numeric" value={idle} onChange={(e) => setIdle(e.target.value)} /></Field>
+      </div>
+      {note}
+      <div className="buttons"><button className="primary">Salvar limites</button></div>
+    </form>
   );
 }
 
@@ -241,14 +288,14 @@ function ProfileCard({ p, boot, reload }: { p: Profile; boot: Boot; reload: () =
 export function ProjectForm({ project, onSaved, onClose, onDelete }: { project?: Project; onSaved: (p: Project) => Promise<void>; onClose: () => void; onDelete?: () => void }) {
   const [name, setName] = useState(project?.name ?? "");
   const [instructions, setInstructions] = useState(project?.instructions ?? "");
-  const [folder, setFolder] = useState("");
+  const [closed, setClosed] = useState(project?.closed ?? false);
   const [error, setError] = useState("");
   async function submit(e: FormEvent) {
     e.preventDefault();
     try {
       await onSaved(project
-        ? await call<Project>("project_update", { id: project.id, name, instructions })
-        : await call<Project>("project_create", { name, instructions, folder }));
+        ? await call<Project>("project_update", { id: project.id, name, instructions, closed })
+        : await call<Project>("project_create", { name, instructions, closed }));
     } catch (x) {
       setError(String(x));
     }
@@ -268,14 +315,8 @@ export function ProjectForm({ project, onSaved, onClose, onDelete }: { project?:
       <form className="stack" onSubmit={submit}>
         <Field label="Nome"><input autoFocus value={name} onChange={(e) => setName(e.target.value)} /></Field>
         <Field label="Instruções" hint="Entram em todas as conversas deste projeto."><textarea rows={7} value={instructions} onChange={(e) => setInstructions(e.target.value)} /></Field>
-        {project ? <p className="dim path">{project.folder}</p> : !isAndroid && (
-          <Field label="Pasta" hint="Vazio cria uma pasta em Documentos/Lumna. Uma pasta que já foi projeto do Lumna volta com memória e conversas.">
-            <div className="inline">
-              <input value={folder} onChange={(e) => setFolder(e.target.value)} />
-              <button type="button" onClick={async () => { const d = await open({ directory: true }); if (d) setFolder(d); }}>Escolher</button>
-            </div>
-          </Field>
-        )}
+        <label className="tick"><input type="checkbox" checked={closed} onChange={(e) => setClosed(e.target.checked)} /> As memórias deste workspace não saem daqui</label>
+        {project && <p className="dim path">{project.folder}</p>}
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="buttons">
           {!project && <button type="button" onClick={importar}><FileUp /> Importar zip</button>}
@@ -283,6 +324,28 @@ export function ProjectForm({ project, onSaved, onClose, onDelete }: { project?:
           <button className="primary" disabled={!name.trim()}>{project ? "Salvar projeto" : "Criar projeto"}</button>
         </div>
       </form>
+    </Sheet>
+  );
+}
+
+/** Vincular uma pasta que já existe é sempre escolha da pessoa, nunca da Emma. */
+export function LinkWorkspace({ onSaved, onClose }: { onSaved: (p: Project) => Promise<void>; onClose: () => void }) {
+  const [all, setAll] = useState<{ root: string; loose: { name: string; path: string }[] }>();
+  const [error, setError] = useState("");
+  useEffect(() => { call<NonNullable<typeof all>>("workspaces").then(setAll, (e) => setError(String(e))); }, []);
+  const link = (path: string) =>
+    call<Project>("project_create", { name: pickedName(path), folder: path }).then(onSaved).catch((e) => setError(String(e)));
+  return (
+    <Sheet title="Vincular workspace" onClose={onClose}>
+      <div className="stack">
+        <p className="dim">A pasta vira um projeto no lugar onde está, e a Emma passa a trabalhar nela. Se já foi projeto do Lumna, volta com memória e conversas.</p>
+        <ul className="plain tiles">
+          {all?.loose.map((d) => <li key={d.path} className="tile"><button className="open" onClick={() => link(d.path)}><Folder /><span className="grow"><b>{d.name}</b><small className="path">{d.path}</small></span></button></li>)}
+        </ul>
+        {all && !all.loose.length && <p className="dim path">Nenhuma pasta solta em {all.root}. Coloque uma ali e ela aparece aqui.</p>}
+        {!isAndroid && <button onClick={async () => { const d = await open({ directory: true }); if (d) link(d); }}>Escolher outra pasta</button>}
+        {error && <p className="form-error" role="alert">{error}</p>}
+      </div>
     </Sheet>
   );
 }

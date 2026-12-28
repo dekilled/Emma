@@ -207,18 +207,18 @@ fn backup(root: &Path, rel: &str, p: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn export_zip(root: &Path) -> Result<Vec<u8>> {
+pub fn export_zip(root: &Path, clean: bool) -> Result<Vec<u8>> {
     let mut w = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
     let opt = zip::write::SimpleFileOptions::default();
     let zerr = |e: zip::result::ZipError| crate::Error(format!("Erro ao criar o zip: {e}"));
-    for f in list(root)? {
+    for f in list(root)?.iter().filter(|f| !clean || !crate::mirror::is_mirror(&f.path)) {
         w.start_file(&f.path, opt).map_err(zerr)?;
         let mut buf = vec![];
         std::fs::File::open(root.join(&f.path))?.read_to_end(&mut buf)?;
         w.write_all(&buf)?;
     }
     let state = format!("{INTERNAL}/projeto.json");
-    if let Ok(b) = std::fs::read(root.join(&state)) {
+    if let Some(b) = std::fs::read(root.join(&state)).ok().filter(|_| !clean) {
         w.start_file(&state, opt).map_err(zerr)?;
         w.write_all(&b)?;
     }
@@ -304,7 +304,7 @@ mod tests {
         let hist: Vec<_> = std::fs::read_dir(t.path().join(".lumna/historico/cap")).unwrap().collect();
         assert_eq!(hist.len(), 1);
         assert_eq!(list(t.path()).unwrap().len(), 1);
-        let z = export_zip(t.path()).unwrap();
+        let z = export_zip(t.path(), false).unwrap();
         assert_eq!(zip::ZipArchive::new(std::io::Cursor::new(z)).unwrap().len(), 1);
     }
 }

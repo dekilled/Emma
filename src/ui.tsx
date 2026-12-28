@@ -4,6 +4,16 @@ import { ReactNode, useEffect, useRef, useState } from "react";
 /** Telas abertas, da mais antiga para a de cima. Só a de cima reage ao voltar. */
 const stack: { close: () => void }[] = [];
 let ignore = 0;
+let extra = 0;
+/** Fechar duas telas juntas volta duas casas de uma vez: dois back() seguidos podem virar um só. */
+function forget() {
+  if (extra++) return;
+  queueMicrotask(() => {
+    ignore++;
+    history.go(-extra);
+    extra = 0;
+  });
+}
 addEventListener("popstate", () => {
   if (ignore > 0) ignore--;
   else stack.pop()?.close();
@@ -25,8 +35,7 @@ export function useBack(open: boolean, close: () => void) {
       const i = stack.indexOf(me);
       if (i < 0) return;
       stack.splice(i, 1);
-      ignore++;
-      history.back();
+      forget();
     };
   }, [open]);
 }

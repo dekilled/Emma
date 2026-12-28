@@ -6,7 +6,7 @@ use crate::gate::{self, Facts, Rule};
 use crate::model::*;
 use crate::provider::{self, Delta, Failure, Request, Stop};
 use crate::secrets::SecretStore;
-use crate::{context, err, files, mirror, tools, Error, Result};
+use crate::{context, err, files, git, memory, mirror, tools, Error, Result};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -19,6 +19,8 @@ const MIN_OUTPUT: i64 = 1500;
 const MAX_TURNS: usize = 80;
 /// Trabalhos em segundo plano que uma mensagem pode abrir, cada um com o próprio limite de gasto.
 const MAX_WORKS: usize = 4;
+/// Pasta das conversas soltas da área Chat, cada uma com os próprios arquivos.
+const CHATS: &str = "Conversas soltas";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -31,6 +33,8 @@ pub enum Event {
     Activity { task_id: String, text: String },
     Action { action: Action },
     Memory { project_id: String },
+    /// Uma conversa solta virou workspace.
+    Project { project: Project },
 }
 
 pub trait EventSink: Send + Sync {
@@ -48,6 +52,8 @@ pub struct Engine {
     /// Recados para trabalhos rodando. Sem entrada, o trabalho já não aceita recado.
     notes: Mutex<HashMap<String, Vec<String>>>,
     mirror: Mutex<()>,
+    /// Quem entra e quem sai da fila da área Code, uma decisão por vez.
+    queue: Mutex<()>,
     /// App web aberto na prévia.
     pub site: Mutex<Option<crate::preview::Site>>,
     rt: tokio::runtime::Handle,
@@ -64,6 +70,8 @@ pub struct Start<'a> {
     pub conversation_id: &'a str,
     pub text: &'a str,
     pub profile_id: &'a str,
+    /// chat, projetos ou code. Uma conversa solta é sempre da área Chat.
+    pub area: &'a str,
 }
 
 /// Código curto de um trabalho, para o modelo citar.
@@ -91,13 +99,11 @@ impl Engine {
             locks: Default::default(),
             notes: Default::default(),
             mirror: Default::default(),
+            queue: Default::default(),
             site: Default::default(),
             rt,
         };
         e.adopt(&projects_dir)?;
-        if e.db.projects()?.is_empty() {
-            e.create_project("Geral", "", None)?;
-        }
         Ok(Arc::new(e))
     }
 
@@ -131,11 +137,59 @@ impl Engine {
         self.db.save_project(&id, name, instructions, &dir.to_string_lossy())
     }
 
+    /// Uma conversa da área Chat: pasta própria, para o que ela entregar sair inteiro e sozinho.
+    pub fn create_chat(&self, title: &str) -> Result<(Project, Conversation)> {
+        let first = title.lines().find(|l| !l.trim().is_empty()).unwrap_or("Conversa");
+        let name: String = first.trim().chars().take(48).collect();
+        let dir = free_dir(&self.projects_dir.read().unwrap().join(CHATS), &mirror::safe_name(&name));
+        std::fs::create_dir_all(&dir)?;
+        let Some(profile) = self.db.profiles()?.into_iter().next() else { return err("Nenhum perfil cadastrado.") };
+        let p = self.db.save_project(&new_id(), &name, "", &dir.to_string_lossy())?;
+        let p = self.db.set_project_kind(&p.id, "chat")?;
+        let c = self.db.save_conversation(&new_id(), &p.id, &name, &profile.id)?;
+        Ok((p, c))
+    }
+
+    /// A conversa solta vira workspace, com tudo que já tem.
+    fn promote(&self, project_id: &str, name: &str, instructions: &str) -> Result<Project> {
+        let p = self.db.project(project_id)?;
+        if p.kind != "chat" {
+            return err("Esta conversa já é de um workspace.");
+        }
+        let _one = self.mirror.lock().unwrap_or_else(|e| e.into_inner());
+        let from = PathBuf::from(&p.folder);
+        let mut folder = p.folder.clone();
+        // Com trabalho aberto a pasta fica onde está: mudar no meio perderia o que ele grava.
+        if self.db.open_works(project_id)?.is_empty() {
+            let to = free_dir(&self.projects_dir.read().unwrap(), &mirror::safe_name(name));
+            std::fs::rename(&from, &to)?;
+            folder = to.to_string_lossy().into();
+        }
+        self.db.save_project(project_id, name, instructions, &folder)?;
+        self.db.set_project_kind(project_id, "projeto")
+    }
+
+    /// Pasta geral dos workspaces e as pastas dela que ainda não são projeto. Vincular é escolha da pessoa.
+    pub fn workspaces(&self) -> Result<serde_json::Value> {
+        let root = self.projects_dir.read().unwrap().clone();
+        let used: HashSet<PathBuf> = self.db.projects()?.iter().map(|p| PathBuf::from(&p.folder)).collect();
+        let mut loose = vec![];
+        for d in std::fs::read_dir(&root)?.flatten().filter(|d| d.path().is_dir()) {
+            let name = d.file_name().to_string_lossy().to_string();
+            if !name.starts_with('.') && name != CHATS && !used.contains(&d.path()) {
+                loose.push(serde_json::json!({"name": name, "path": d.path().to_string_lossy()}));
+            }
+        }
+        loose.sort_by_key(|v| v["name"].as_str().unwrap_or("").to_lowercase());
+        Ok(serde_json::json!({"root": root.to_string_lossy(), "loose": loose}))
+    }
+
     /// Traz de volta os projetos que estão na pasta e este banco nunca viu.
     fn adopt(&self, dir: &Path) -> Result<usize> {
+        memory::sync_file(&self.db, dir)?;
         let mut n = 0;
-        let Ok(rd) = std::fs::read_dir(dir) else { return Ok(0) };
-        for d in rd.flatten().map(|d| d.path()).filter(|d| d.is_dir()) {
+        let inside = |d: &Path| std::fs::read_dir(d).map(|r| r.flatten().map(|d| d.path()).filter(|d| d.is_dir()).collect::<Vec<_>>()).unwrap_or_default();
+        for d in inside(dir).into_iter().chain(inside(&dir.join(CHATS))) {
             // Um projeto ilegível não impede de abrir os outros; a pasta dele fica intacta.
             let Ok(Some(s)) = mirror::read_snapshot(&d) else { continue };
             if !self.db.project_known(&s.project.id)? {
@@ -177,7 +231,8 @@ impl Engine {
                 continue;
             }
             self.sync(&p.id)?;
-            let to = free_dir(dir, &mirror::safe_name(&p.name));
+            let base = if from.starts_with(old.join(CHATS)) { dir.join(CHATS) } else { dir.into() };
+            let to = free_dir(&base, &mirror::safe_name(&p.name));
             files::copy_tree(&from, &to)?;
             self.db.save_project(&p.id, &p.name, &p.instructions, &to.to_string_lossy())?;
             self.sync(&p.id)?;
@@ -207,6 +262,7 @@ impl Engine {
     /// Mantém a pasta do projeto igual ao banco, trazendo o que foi editado fora do app.
     pub fn sync(&self, project_id: &str) -> Result<()> {
         let _one = self.mirror.lock().unwrap_or_else(|e| e.into_inner());
+        memory::sync_file(&self.db, &self.projects_dir.read().unwrap())?;
         mirror::sync(&self.db, project_id, &self.root(project_id)?)
     }
 
@@ -232,6 +288,15 @@ impl Engine {
         };
         self.access(&self.db.model(&model_id)?)?;
         self.sync(&project.id)?;
+        let area = match s.area {
+            _ if project.kind == "chat" => "chat",
+            "code" => "code",
+            _ => "projetos",
+        };
+        if area == "code" {
+            // O ponto de partida entra antes, para a primeira mudança já aparecer como diferença.
+            self.git(&project.id, git::ensure)?;
+        }
         let task = Task {
             id: new_id(),
             conversation_id: conv.id.clone(),
@@ -240,6 +305,7 @@ impl Engine {
             profile_id: profile.id.clone(),
             model_id,
             request: text.into(),
+            area: area.into(),
             status: "running".into(),
             error: None,
             warning: None,
@@ -257,6 +323,13 @@ impl Engine {
     }
 
     fn add(&self, task: &Task, profile: &Profile, project: &Project, root: &Path) -> Result<()> {
+        self.db.add_task(task, &context::system(profile, project, task.parent_id.is_none(), &task.area))?;
+        // O que está na fila lê o projeto só quando começar, já com o que o pedido anterior mudou.
+        if task.status == "queued" { Ok(()) } else { self.brief(task, root) }
+    }
+
+    /// Monta e guarda o que o modelo recebe no começo da tarefa.
+    fn brief(&self, task: &Task, root: &Path) -> Result<()> {
         let mut built = context::build(&self.db, task, root)?;
         for m in &mut built.messages {
             if let Msg::User { blocks, .. } = m {
@@ -265,7 +338,6 @@ impl Engine {
                 }
             }
         }
-        self.db.add_task(task, &context::system(profile, project, task.parent_id.is_none()))?;
         for m in &built.messages {
             self.db.add_step(&task.id, m)?;
         }
@@ -283,7 +355,7 @@ impl Engine {
     }
 
     /// Abre um trabalho em segundo plano a partir de uma mensagem da conversa.
-    fn start_work(self: &Arc<Self>, parent: &Task, title: &str, brief: &str) -> Result<()> {
+    fn start_work(self: &Arc<Self>, parent: &Task, title: &str, brief: &str) -> Result<bool> {
         let task = Task {
             id: new_id(),
             parent_id: Some(parent.id.clone()),
@@ -293,37 +365,87 @@ impl Engine {
             created_at: now(),
             ..parent.clone()
         };
+        let _one = self.queue.lock().unwrap();
+        // No Code cada pedido espera o anterior; os trabalhos do mesmo pedido rodam juntos.
+        let wait = task.area == "code" && self.db.open_works(&task.project_id)?.iter().any(|w| w.parent_id != task.parent_id);
+        let task = Task { status: if wait { "queued" } else { "running" }.into(), ..task };
         let project = self.db.project(&task.project_id)?;
         self.add(&task, &self.db.profile(&task.profile_id)?, &project, &self.root(&project.id)?)?;
         self.db.add_message(&task.conversation_id, &task.id, "work", "")?;
         self.sink.emit(Event::Task { task: task.clone() });
-        self.spawn(task.id);
-        Ok(())
+        if !wait {
+            self.spawn(task.id);
+        }
+        Ok(wait)
     }
 
     /// Executa as ferramentas que só existem na conversa. Devolve (alvo, detalhe).
     fn front_tool(self: &Arc<Self>, task: &Task, call: &Call, shown: &mut String) -> Result<(String, String)> {
         let get = |k: &str| call.input[k].as_str().map(str::trim).filter(|v| !v.is_empty()).ok_or_else(|| Error(format!("Falta o campo {k}.")));
         let say = get("say")?;
-        if gate::claims_work(say) {
+        if matches!(call.name.as_str(), "start_work" | "adjust_work") && gate::claims_work(say) {
             return err("O campo say diz que algo já foi feito, mas o trabalho ainda vai começar. Reescreva e chame de novo. Nada começou.");
         }
         let out = if call.name == "start_work" {
             let (title, brief) = (get("title")?, get("brief")?);
             let works = self.db.actions(&task.id)?.iter().filter(|a| a.ok && a.tool == "start_work").count();
-            if works >= MAX_WORKS {
-                return err(format!("Cada mensagem abre até {MAX_WORKS} trabalhos. Junte o resto em um deles ou espere."));
+            let max = if task.area == "chat" { 1 } else { MAX_WORKS };
+            if works >= max {
+                return err(format!("Nesta área cada mensagem abre até {max} trabalho(s). Junte o resto em um deles ou use adjust_work."));
             }
             self.speak(&task.id, shown, say)?;
-            self.start_work(task, title, brief)?;
-            (title.to_string(), "Começou em segundo plano".to_string())
+            let wait = self.start_work(task, title, brief)?;
+            let how = if wait { "Entrou na fila: começa quando o pedido anterior terminar" } else { "Começou em segundo plano" };
+            (title.to_string(), how.to_string())
+        } else if call.name == "make_workspace" {
+            let p = self.promote(&task.project_id, get("name")?, get("instructions")?)?;
+            self.speak(&task.id, shown, say)?;
+            self.sink.emit(Event::Project { project: p.clone() });
+            (p.name, "A conversa virou workspace".into())
+        } else if call.name == "send_to_code" {
+            let p = tools::workspace(&self.db, get("workspace")?)?;
+            let prompt = get("prompt")?;
+            let profile = self.db.profiles()?.into_iter().find(|p| p.key == "code").map_or(task.profile_id.clone(), |p| p.id);
+            let c = self.db.save_conversation(&new_id(), &p.id, "", &profile)?;
+            let sent = self.start(Start { conversation_id: &c.id, text: prompt, profile_id: &profile, area: "code" });
+            let sent = match sent {
+                Ok(t) => t,
+                Err(e) => {
+                    self.db.soft_delete("conversations", &c.id)?;
+                    return Err(e);
+                }
+            };
+            self.sink.emit(Event::Task { task: sent });
+            self.speak(&task.id, shown, say)?;
+            (p.name, format!("Pedido enviado para o Code: {}", memory::clip(prompt, 160)))
+        } else if call.name != "adjust_work" {
+            let code = get("work")?;
+            let all = self.db.tasks(&task.project_id, 60)?;
+            let Some(w) = all.iter().find(|w| w.parent_id.is_some() && short(&w.id) == code) else {
+                return err(format!("Não existe o trabalho {code}. Use o código que está no contexto."));
+            };
+            let detail = if call.name == "pause_work" {
+                if !matches!(w.status.as_str(), "running" | "queued") {
+                    return err(format!("O trabalho {code} não está rodando nem na fila."));
+                }
+                self.stop(&w.id);
+                "Pausado: o que já foi gravado fica"
+            } else {
+                if w.status == "paused_budget" {
+                    return err("Este trabalho parou no limite de gasto. Só ele pode liberar mais, pelo botão Continuar do cartão.");
+                }
+                if self.resume(&w.id, 0.0)?.status == "queued" { "Voltou para a fila" } else { "Retomado" }
+            };
+            self.speak(&task.id, shown, say)?;
+            (w.request.lines().next().unwrap_or("").to_string(), detail.to_string())
         } else {
             let (code, note) = (get("work")?, get("note")?);
-            let running = self.db.running_works(&task.project_id)?;
+            let running = self.db.open_works(&task.project_id)?;
             let Some(w) = running.iter().find(|w| short(&w.id) == code) else {
                 return err(format!("O trabalho {code} não está rodando. Se ainda for preciso, comece outro com start_work."));
             };
             match self.notes.lock().unwrap().get_mut(&w.id) {
+                _ if w.status == "queued" => self.db.set_request(&w.id, &format!("{}\n\nDepois ele acrescentou: {note}", w.request))?,
                 Some(n) => n.push(note.into()),
                 None => return err(format!("O trabalho {code} acabou de terminar. Comece outro com start_work.")),
             }
@@ -362,7 +484,7 @@ impl Engine {
     /// Continua uma tarefa parada, com mais limite se o motivo foi o gasto.
     pub fn resume(self: &Arc<Self>, task_id: &str, extra_usd: f64) -> Result<Task> {
         let t = self.db.task(task_id)?;
-        if t.status == "running" || t.status == "done" {
+        if matches!(t.status.as_str(), "running" | "queued" | "done") {
             return err("Esta tarefa não está parada.");
         }
         if !(0.0..=1000.0).contains(&extra_usd) {
@@ -372,13 +494,51 @@ impl Engine {
         if extra_usd > 0.0 {
             self.db.raise_limit(task_id, extra_usd)?;
         }
-        let t = self.db.set_task(task_id, "running", None, None)?;
+        let _one = self.queue.lock().unwrap();
+        let wait = t.area == "code" && t.parent_id.is_some() && self.db.open_works(&t.project_id)?.iter().any(|w| w.parent_id != t.parent_id);
+        let t = self.db.set_task(task_id, if wait { "queued" } else { "running" }, None, None)?;
         self.sink.emit(Event::Task { task: t.clone() });
-        self.spawn(task_id.into());
+        if !wait {
+            self.launch(&t)?;
+        }
         Ok(t)
     }
 
+    /// Começa ou recomeça uma tarefa que já está no banco.
+    fn launch(self: &Arc<Self>, t: &Task) -> Result<()> {
+        if self.db.steps(&t.id)?.is_empty() {
+            self.brief(t, &self.root(&t.project_id)?)?;
+        }
+        self.spawn(t.id.clone());
+        Ok(())
+    }
+
+    /// Quando o último trabalho de um pedido acaba, começa o próximo pedido da fila.
+    fn advance(self: &Arc<Self>, project_id: &str) -> Result<()> {
+        let _one = self.queue.lock().unwrap();
+        let open = self.db.open_works(project_id)?;
+        if open.iter().any(|w| w.status == "running") {
+            return Ok(());
+        }
+        let Some(next) = open.first().map(|w| w.parent_id.clone()) else { return Ok(()) };
+        for w in open.iter().filter(|w| w.parent_id == next) {
+            let t = self.db.set_task(&w.id, "running", None, None)?;
+            self.sink.emit(Event::Task { task: t.clone() });
+            if let Err(e) = self.launch(&t) {
+                let task = self.db.set_task(&w.id, "failed", Some(&e.0), None)?;
+                self.sink.emit(Event::Task { task });
+            }
+        }
+        Ok(())
+    }
+
     pub fn stop(&self, task_id: &str) {
+        let _one = self.queue.lock().unwrap();
+        if self.db.task(task_id).is_ok_and(|t| t.status == "queued") {
+            if let Ok(task) = self.db.set_task(task_id, "stopped", Some("Saiu da fila antes de começar."), None) {
+                self.sink.emit(Event::Task { task });
+            }
+        }
         if let Some(c) = self.running.lock().unwrap().get(task_id) {
             c.cancel();
         }
@@ -423,6 +583,7 @@ impl Engine {
                 End::Failed(m) => ("failed", Some(m), None),
             };
             if status == "done" {
+                me.save_version(&task_id);
                 // O aviso de pronto entra no fim da conversa, na hora em que ficou pronto.
                 if let (Ok(t), Ok(m)) = (me.db.task(&task_id), me.db.reply(&task_id)) {
                     if t.parent_id.is_some() && !m.text.trim().is_empty() {
@@ -432,9 +593,47 @@ impl Engine {
             }
             if let Ok(task) = me.db.set_task(&task_id, status, error.as_deref(), warning.as_deref()) {
                 let _ = me.sync(&task.project_id);
+                let project = task.project_id.clone();
                 me.sink.emit(Event::Task { task });
+                let _ = me.advance(&project);
             }
         });
+    }
+
+    /// Uma operação de git por vez, sem cruzar com a sincronização da pasta.
+    pub fn git<T>(&self, project_id: &str, f: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+        let _one = self.mirror.lock().unwrap_or_else(|e| e.into_inner());
+        f(&self.root(project_id)?)
+    }
+
+    /// Fecha o trabalho com um commit do que ele gravou. Falha de git aparece no registro.
+    fn save_version(&self, task_id: &str) {
+        let done = (|| -> Result<Option<Action>> {
+            let t = self.db.task(task_id)?;
+            let paths: std::collections::BTreeSet<String> = self.db.actions(task_id)?.iter()
+                .filter(|a| a.ok && tools::is_write(&a.tool)).map(|a| tools::norm(&a.target)).collect();
+            let root = self.root(&t.project_id)?;
+            if paths.is_empty() || !(t.area == "code" || git::ours(&root)) {
+                return Ok(None);
+            }
+            let paths: Vec<_> = paths.into_iter().collect();
+            let text = self.db.reply(task_id)?.text;
+            let made = self.git(&t.project_id, |r| {
+                git::ensure(r)?;
+                let Some(c) = git::commit(r, Some(&paths), &t.request, &text)? else { return Ok(None) };
+                let d = git::diff(r, &c.id)?;
+                let sum = |f: fn(&git::Change) -> usize| d.iter().map(f).sum::<usize>();
+                Ok(Some((c.id, format!("{} arquivo(s), +{} -{}", d.len(), sum(|c| c.added), sum(|c| c.removed)))))
+            });
+            Ok(match made {
+                Ok(None) => None,
+                Ok(Some((id, detail))) => Some(self.db.add_action(task_id, "commit", &id, true, &detail)?),
+                Err(Error(e)) => Some(self.db.add_action(task_id, "commit", "", false, &e)?),
+            })
+        })();
+        if let Ok(Some(action)) = done {
+            self.sink.emit(Event::Action { action });
+        }
     }
 
     fn lock_for(&self, project_id: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -451,7 +650,9 @@ impl Engine {
         let effort = if front { "low" } else { profile.effort.as_str() };
         let model = self.db.model(&task.model_id)?;
         let (prov, key) = self.access(&model)?;
-        let defs = tools::defs(front);
+        let project = self.db.project(&task.project_id)?;
+        let mem = memory::key(&task.project_id, &task.area);
+        let defs = tools::defs(front, &task.area, project.closed);
         let idle = Duration::from_secs(self.db.idle_secs().max(1));
         let mut unread = context::oversized_base(&self.db, &task.project_id, &root)?;
         let mut msgs = self.db.steps(id)?;
@@ -588,10 +789,10 @@ impl Engine {
                     let mut results = vec![];
                     for call in &reply.calls {
                         self.activity(id, preparing(&call.name));
-                        if matches!(call.name.as_str(), "start_work" | "adjust_work") && front {
+                        if tools::manages(&call.name) && front {
                             let (target, ok, detail) = match self.front_tool(&task, call, &mut shown) {
                                 Ok((t, d)) => (t, true, d),
-                                Err(Error(e)) => (call.input["title"].as_str().unwrap_or("").to_string(), false, e),
+                                Err(Error(e)) => (call.input["title"].as_str().or(call.input["workspace"].as_str()).unwrap_or("").to_string(), false, e),
                             };
                             let action = self.db.add_action(id, &call.name, &target, ok, &detail)?;
                             self.sink.emit(Event::Action { action });
@@ -599,8 +800,8 @@ impl Engine {
                             continue;
                         }
                         let _one = lock.lock().await;
-                        let mut env = tools::Env { db: &self.db, project_id: &task.project_id, root: &root, unread_base: &mut unread };
-                        let (target, ok, detail, content) = match if front && tools::is_write(&call.name) { err("Na conversa, arquivos são gravados com start_work. Nada foi gravado.") } else { tools::run(&mut env, call) } {
+                        let mut env = tools::Env { db: &self.db, project_id: &task.project_id, conversation_id: &task.conversation_id, memory: &mem, root: &root, unread_base: &mut unread };
+                        let (target, ok, detail, content) = match if !defs.iter().any(|d| d.name == call.name) && !(front && tools::is_write(&call.name)) { err(format!("A ferramenta {} não existe nesta área.", call.name)) } else if front && tools::is_write(&call.name) { err("Na conversa, arquivos são gravados com start_work. Nada foi gravado.") } else { tools::run(&mut env, call) } {
                             Ok(o) => (o.target, true, o.detail, o.content),
                             Err(Error(e)) => (tools::target_of(&call.input), false, e.clone(), e),
                         };
@@ -612,8 +813,8 @@ impl Engine {
                         results.push(CallResult { id: call.id.clone(), content: self.hide_keys(content)?, is_error: !ok });
                     }
                     let spoke = results.iter().all(|r| !r.is_error)
-                        && reply.calls.iter().any(|c| matches!(c.name.as_str(), "start_work" | "adjust_work"))
-                        && reply.calls.iter().all(|c| matches!(c.name.as_str(), "start_work" | "adjust_work" | "update_memory" | "save_records"));
+                        && reply.calls.iter().any(|c| tools::manages(&c.name))
+                        && reply.calls.iter().all(|c| tools::manages(&c.name) || matches!(c.name.as_str(), "update_memory" | "save_records"));
                     self.push(id, &mut msgs, Msg::Results { results })?;
                     // Já respondeu e o trabalho está rodando: a conversa fica livre sem outra volta ao modelo.
                     if front && spoke {
@@ -632,8 +833,8 @@ impl Engine {
                         changed_anything: ok.iter().any(|a| tools::changes_something(&a.tool)),
                         memory_updated_after_write: last_mem > last_write,
                         front,
-                        work_running: ok.iter().any(|a| matches!(a.tool.as_str(), "start_work" | "adjust_work"))
-                            || !self.db.running_works(&task.project_id)?.is_empty(),
+                        work_running: ok.iter().any(|a| tools::manages(&a.tool))
+                            || !self.db.open_works(&task.project_id)?.is_empty(),
                         past_writes: self.db.has_writes(&task.project_id)?,
                     };
                     let verdict = gate::check(&facts);
@@ -743,7 +944,7 @@ fn preparing(tool: &str) -> &'static str {
         "list_files" => "Olhando a pasta",
         "update_memory" => "Atualizando a memória",
         "save_records" => "Atualizando as fichas",
-        "start_work" | "adjust_work" => "Combinando o trabalho",
+        "start_work" | "adjust_work" | "pause_work" | "resume_work" => "Combinando o trabalho",
         "read_records" => "Consultando as fichas",
         _ => "Trabalhando",
     }

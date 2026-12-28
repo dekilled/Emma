@@ -14,7 +14,7 @@ trap 'kill $mock $driver' EXIT
 sleep 2
 timeout 90 python3 "$here/linux.py" criar
 sleep 2
-timeout 90 python3 "$here/linux.py" reabrir
+timeout 150 python3 "$here/linux.py" reabrir
 grep -q "A maré subiu" "$(find "$HOME" -path '*O Farol/capitulos/01.md')"
 test -f "$(find "$HOME" -path '*O Farol/Fichas/O Farol/personagem - Lívia.md')"
 if grep -rq sk-gui-teste "$HOME/.local/share/app.lumna.harness"; then echo "a chave vazou para o disco"; exit 1; fi

@@ -4,11 +4,17 @@ Agente pessoal que roda dentro do app, no Android, no Windows e no Linux. Só o 
 
 ## O que esta versão faz
 
+- Três áreas, trocadas pelos pontinhos acima da mensagem (segurar, arrastar e soltar, ou tocar e escolher). A área muda a entrega, nunca o que a Emma pode fazer:
+  - **Chat**: conversa solta, fora de qualquer workspace, com um agente só. Entrega um zip. Analisa workspaces sem mexer neles, manda pedidos para o Code e vira workspace quando você pede.
+  - **Projetos**: a Emma divide o pedido entre o mínimo de agentes, aceita ordem nova no meio, pausa e retoma. O resultado roda em "Executar projeto".
+  - **Code**: abre quantos agentes julgar necessários, e pedidos novos entram em fila, um de cada vez. Cada trabalho termina em um commit no git do projeto, com as diferenças na tela. O git é embutido, não precisa estar instalado.
+- Central, Projetos, Biblioteca, Configurações e Personalização (cor, papel de parede, tema, fonte, tamanhos).
+- Memória em três alcances: a geral vale em todas as conversas; a do workspace aparece fora dele só em resumo; a do Code fica no Code, que mostra fora só o que está pronto, o que falta e onde parou. Um workspace pode ser fechado: a memória dele só abre fora dali quando você cita o nome dele, e a conversa que leu também se fecha.
 - Chat com streaming, usando Anthropic ou qualquer serviço compatível com OpenAI.
 - Ela responde na hora. Criar e mudar arquivos vira um trabalho em segundo plano, com cartão próprio no chat, e a conversa segue livre. Dá para mandar recado para um trabalho que está rodando. O aviso de pronto entra no fim da conversa.
 - Projetos com pasta, instruções, conversas, memória e fichas próprias. As fichas são separadas por história.
 - A pasta do projeto é um espelho: `Memória do projeto.md` e `Fichas/<história>/` são arquivos comuns, e o que for editado neles por fora entra no app.
-- Prévia em tela cheia de apps feitos em HTML, CSS e JavaScript, isolada do Lumna, com os erros na tela e um botão para pedir a correção. Abre pelo topo ou pelo botão na própria resposta, que também abre os textos gravados.
+- Prévia em tela cheia de apps feitos em HTML, CSS e JavaScript, isolada do Lumna, com os erros na tela e um botão para pedir a correção. Abre pelo botão acima da mensagem ou pelo botão na própria resposta, que também abre os textos gravados.
 - Explorador de arquivos no app: criar, renomear, mover, excluir (com cópia em `.lumna/lixeira`), fixar e abrir com o markdown formatado.
 - Perfis Chat, História e Código. Mudam a personalidade, o modelo e o esforço. Todos usam as mesmas ferramentas, então nenhum pede para trocar de modo.
 - Memória do projeto (status, feito, pendente, onde paramos, instruções de trabalho), lida em toda tarefa e atualizada pela IA.
@@ -46,6 +52,10 @@ Em Configurações, "Importar provedor" lê um arquivo `.md` ou `.xml`, e "Salva
 A chave vai para o cofre do sistema. O app não copia o arquivo, e esconde do modelo tanto arquivos de provedor quanto chaves cadastradas que apareçam em outro texto.
 
 ## Limites conhecidos
+
+- Plug-ins e conectores ainda não existem. A Central mostra os dois desligados.
+- A mensagem que cita o nome de um workspace fechado já conta como pedido para abrir. Os arquivos dele continuam aparecendo na Biblioteca.
+- Commits não vão para nenhum servidor. Memória, fichas e arquivos com chave de API ficam fora deles. Em um repositório que já era seu, só pedidos feitos no Code viram commit.
 
 - No Android não há terminal nem execução de código. Os projetos ficam em `Documentos/Lumna` depois que o acesso aos arquivos é liberado, e voltam inteiros se o app for reinstalado. Sem liberar, ficam na área do app e somem com ele. A chave de API sempre precisa ser digitada de novo.
 - No Linux, sem GNOME Keyring ou KWallet, a chave de API vale só até fechar o app.

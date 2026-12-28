@@ -41,7 +41,16 @@ pub struct Project {
     pub name: String,
     pub instructions: String,
     pub folder: String,
+    /// "projeto", ou "chat" para uma conversa solta da área Chat.
+    #[serde(default = "project_kind")]
+    pub kind: String,
+    /// "As memórias deste workspace não saem daqui."
+    #[serde(default)]
+    pub closed: bool,
     pub updated_at: String,
+}
+fn project_kind() -> String {
+    "projeto".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,6 +82,8 @@ pub struct Task {
     pub profile_id: String,
     pub model_id: String,
     pub request: String,
+    /// chat, projetos ou code: muda como ela entrega, nunca o que ela pode fazer.
+    pub area: String,
     pub status: String,
     pub error: Option<String>,
     /// Aviso do próprio app quando a resposta não bate com o que foi feito.

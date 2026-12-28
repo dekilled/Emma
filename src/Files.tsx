@@ -27,7 +27,14 @@ export const pickedName = (p: string) => {
 const base = (p: string) => p.split("/").pop()!;
 const parent = (p: string) => p.split("/").slice(0, -1).join("/");
 const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
-const size = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+export const size = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+
+/** Pergunta onde guardar e grava o zip. Limpo, leva só o que foi feito, sem os arquivos do app. */
+export async function saveZip(project: Project, clean = false) {
+  const to = await save({ defaultPath: `${project.name.replace(/[<>:"/\\|?*]/g, "-")}.zip`, filters: [{ name: "Zip", extensions: ["zip"] }] });
+  if (to) await writeFile(to, fromB64(await call<string>("project_export", { id: project.id, clean })));
+  return !!to;
+}
 
 /** Abre em tela cheia: markdown já formatado para ler, texto puro para editar. */
 function Viewer({ file, onSave, onClose }: { file: Opened; onSave: (text: string) => Promise<void>; onClose: () => void }) {
@@ -98,10 +105,6 @@ export default function Files({ project, data, reload, onError, onPreview }: Pro
     for (const f of [got ?? []].flat()) await call("file_import", { project_id: project.id, path: join(dir, pickedName(f)), base64: toB64(await readFile(f)) });
     await reload();
   }
-  async function exportar() {
-    const to = await save({ defaultPath: `${project.name}.zip`, filters: [{ name: "Zip", extensions: ["zip"] }] });
-    if (to) await writeFile(to, fromB64(await call<string>("project_export", { id: project.id })));
-  }
 
   const more = (path: string, isDir: boolean) => (
     <>
@@ -135,7 +138,7 @@ export default function Files({ project, data, reload, onError, onPreview }: Pro
         <button onClick={() => setAsk({ title: "Nome da pasta", value: "", yes: "Criar pasta", run: (v) => api("file_mkdir", { path: join(dir, v) }) })}><FolderPlus /> Pasta</button>
         <button onClick={() => setAsk({ title: "Nome do arquivo", value: "novo.md", yes: "Criar arquivo", run: (v) => api("file_create", { path: join(dir, v) }).then(() => show(join(dir, v))) })}><FilePlus /> Arquivo</button>
         <button onClick={() => importar().catch(onError)}><FileUp /> Importar</button>
-        <button onClick={() => exportar().catch(onError)}><Download /> Zip</button>
+        <button onClick={() => saveZip(project).catch(onError)}><Download /> Zip</button>
       </div>
       <nav className="crumbs" aria-label="Pasta atual">
         <button onClick={() => setAt("")} aria-current={!dir}>{project.name}</button>

@@ -63,6 +63,11 @@ CREATE TABLE base_files(id TEXT PRIMARY KEY, project_id TEXT NOT NULL, path TEXT
 /// Fichas separadas por história dentro do projeto.
 const SCHEMA_V2: &str = "ALTER TABLE records ADD COLUMN story TEXT NOT NULL DEFAULT '';";
 
+/// Conversas soltas da área Chat e a área de onde cada tarefa saiu.
+const SCHEMA_V4: &str = "ALTER TABLE projects ADD COLUMN kind TEXT NOT NULL DEFAULT 'projeto';
+ALTER TABLE projects ADD COLUMN closed INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tasks ADD COLUMN area TEXT NOT NULL DEFAULT 'projetos';";
+
 pub fn new_id() -> String {
     uuid::Uuid::now_v7().to_string()
 }
@@ -98,7 +103,7 @@ impl Db {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "FULL")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version > 3 {
+        if version > 4 {
             return err("Este banco foi criado por uma versão mais nova do Lumna. Atualize o app.");
         }
         if version == 0 {
@@ -130,6 +135,12 @@ impl Db {
             let tx = conn.transaction()?;
             tx.execute("DELETE FROM meta WHERE key='task_limit_usd' AND value='0.5'", [])?;
             tx.pragma_update(None, "user_version", 3)?;
+            tx.commit()?;
+        }
+        if version < 4 {
+            let tx = conn.transaction()?;
+            tx.execute_batch(SCHEMA_V4)?;
+            tx.pragma_update(None, "user_version", 4)?;
             tx.commit()?;
         }
         let device = conn.query_row("SELECT value FROM meta WHERE key='device_id'", [], |r| r.get(0))?;
@@ -305,6 +316,36 @@ impl Db {
         )?;
         self.project(id)
     }
+    pub fn set_project_kind(&self, id: &str, kind: &str) -> Result<Project> {
+        self.c().execute("UPDATE projects SET kind=?2,updated_at=?3 WHERE id=?1", params![id, kind, now()])?;
+        self.project(id)
+    }
+    pub fn set_closed(&self, id: &str, closed: bool) -> Result<Project> {
+        self.c().execute("UPDATE projects SET closed=?2,updated_at=?3 WHERE id=?1", params![id, closed, now()])?;
+        self.project(id)
+    }
+    /// Falas de todas as conversas que têm alguma das palavras, as mais novas primeiro. Workspace
+    /// fechado e o que foi falado no Code ficam de fora. Devolve (projeto, data, autor, texto).
+    pub fn search_messages(&self, words: &[String], skip_conversation: &str) -> Result<Vec<(String, String, String, String)>> {
+        let mut all = self.many(
+            "SELECT p.name,m.created_at,m.role,m.text FROM messages m
+             JOIN conversations c ON c.id=m.conversation_id AND c.deleted_at IS NULL
+             JOIN projects p ON p.id=c.project_id AND p.deleted_at IS NULL AND p.closed=0
+             LEFT JOIN tasks t ON t.id=m.task_id
+             WHERE m.deleted_at IS NULL AND m.role<>'work' AND c.id<>?1 AND COALESCE(t.area,'')<>'code' ORDER BY m.id DESC LIMIT 20000",
+            [skip_conversation],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        let hits = |t: &str| { let t = t.to_lowercase(); words.iter().filter(|w| t.contains(w.as_str())).count() };
+        all.retain(|m: &(String, String, String, String)| hits(&m.3) > 0);
+        all.sort_by_key(|m| std::cmp::Reverse(hits(&m.3)));
+        all.truncate(12);
+        Ok(all)
+    }
+    /// Último pedido de cada projeto, para as listas mostrarem o mais recente primeiro.
+    pub fn activity(&self) -> Result<Vec<(String, String)>> {
+        self.many("SELECT project_id,MAX(created_at) FROM tasks WHERE deleted_at IS NULL GROUP BY project_id", [], |r| Ok((r.get(0)?, r.get(1)?)))
+    }
     pub fn conversations(&self, project_id: &str) -> Result<Vec<Conversation>> {
         self.many(
             "SELECT * FROM conversations WHERE project_id=?1 AND deleted_at IS NULL ORDER BY updated_at DESC",
@@ -368,10 +409,10 @@ impl Db {
 
     pub fn add_task(&self, t: &Task, system: &str) -> Result<()> {
         self.c().execute(
-            "INSERT INTO tasks(id,conversation_id,project_id,parent_id,profile_id,model_id,request,system,status,limit_usd,created_at,device_id,updated_at)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?11)",
+            "INSERT INTO tasks(id,conversation_id,project_id,parent_id,profile_id,model_id,request,system,status,limit_usd,created_at,device_id,updated_at,area)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?11,?13)",
             params![t.id, t.conversation_id, t.project_id, t.parent_id, t.profile_id, t.model_id, t.request, system,
-                t.status, t.limit_usd, t.created_at, self.device],
+                t.status, t.limit_usd, t.created_at, self.device, t.area],
         )?;
         Ok(())
     }
@@ -402,12 +443,17 @@ impl Db {
         )?;
         self.task(id)
     }
-    pub fn running_works(&self, project_id: &str) -> Result<Vec<Task>> {
+    /// Trabalhos rodando ou na fila, na ordem em que foram pedidos.
+    pub fn open_works(&self, project_id: &str) -> Result<Vec<Task>> {
         self.many(
-            &format!("{TASK_SQL} WHERE t.project_id=?1 AND t.parent_id IS NOT NULL AND t.status='running' ORDER BY t.id"),
+            &format!("{TASK_SQL} WHERE t.project_id=?1 AND t.parent_id IS NOT NULL AND t.status IN ('running','queued') ORDER BY t.id"),
             [project_id],
             task,
         )
+    }
+    pub fn set_request(&self, id: &str, request: &str) -> Result<()> {
+        self.c().execute("UPDATE tasks SET request=?2,updated_at=?3 WHERE id=?1", params![id, request, now()])?;
+        Ok(())
     }
     /// Algum arquivo já foi gravado de verdade neste projeto.
     pub fn has_writes(&self, project_id: &str) -> Result<bool> {
@@ -428,7 +474,7 @@ impl Db {
     /// Ao abrir o app: o que estava rodando quando ele fechou vira "interrompida".
     pub fn mark_interrupted(&self) -> Result<usize> {
         Ok(self.c().execute(
-            "UPDATE tasks SET status='interrupted',error='O app foi fechado durante a tarefa. Dá para continuar de onde parou.',updated_at=?1 WHERE status='running' AND device_id=?2",
+            "UPDATE tasks SET status='interrupted',error='O app foi fechado durante a tarefa. Dá para continuar de onde parou.',updated_at=?1 WHERE status IN ('running','queued') AND device_id=?2",
             params![now(), self.device],
         )?)
     }
@@ -610,6 +656,8 @@ fn project(r: &Row) -> rusqlite::Result<Project> {
         name: r.get("name")?,
         instructions: r.get("instructions")?,
         folder: r.get("folder")?,
+        kind: r.get("kind")?,
+        closed: r.get("closed")?,
         updated_at: r.get("updated_at")?,
     })
 }
@@ -652,6 +700,7 @@ fn task(r: &Row) -> rusqlite::Result<Task> {
         profile_id: r.get("profile_id")?,
         model_id: r.get("model_id")?,
         request: r.get("request")?,
+        area: r.get("area")?,
         status: r.get("status")?,
         error: r.get("error")?,
         warning: r.get("warning")?,
