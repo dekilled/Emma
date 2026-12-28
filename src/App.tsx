@@ -114,10 +114,11 @@ export default function App() {
         .catch(fail)
         .then(loadBoot)
         .then((b) => {
-          const first = b.projects.find((p) => p.kind === "projeto");
-          const a = (localStorage.getItem("area") as Area | null) ?? (first ? "projetos" : "chat");
+          // Sem lugar guardado, como depois de reinstalar, abre no primeiro projeto, de qualquer área.
+          const first = b.projects.find((p) => p.kind !== "chat");
+          const a = (localStorage.getItem("area") as Area | null) ?? (first ? HOME[first.kind] : "chat");
           setArea(a);
-          return openProject(last(b, a) ?? (a === "projetos" ? first : undefined), true);
+          return openProject(last(b, a) ?? (first && HOME[first.kind] === a ? first : undefined), true);
         })
         .catch(fail),
     [loadBoot, openProject, last, fail],

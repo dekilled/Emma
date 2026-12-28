@@ -200,6 +200,10 @@ try {
     await page.getByRole("button", { name: "Ver o que mudou" }).last().click();
     await page.locator(".code-lines [data-o='+']").first().waitFor();
     await shot("code");
+    // De volta a Projetos por dentro, com a conversa aberta. Os passos seguintes contam com ele lá.
+    await page.locator("button.title").click();
+    await page.getByRole("button", { name: "Passar para Projetos" }).click();
+    await page.locator('.app[data-area="projetos"] .title strong', { hasText: "O Farol" }).waitFor();
   }
   console.log(step, "ok");
 } catch (e) {

@@ -38,7 +38,11 @@ def juntos():
     assert abs(a-b)<1 and abs((r[0][0]+r[2][1])/2-m)<1, f'pontinhos tortos: {a} {b} {r} {m}'
 end=lambda: rq('DELETE',S)
 
-if sys.argv[1] == 'criar':
+if sys.argv[1] == 'reinstalado':
+    # Banco e tela novos: os projetos voltam da pasta, cada um na área dele, e um deles já abre.
+    wait('document.querySelector(".app")?.dataset.area=="code"&&document.querySelector(".title strong")'); shot('26-reinstalado')
+    click(el('.side .all')); wait('document.querySelectorAll(".tile").length==2'); print('reinstalar com projetos do Code: ok'); end()
+elif sys.argv[1] == 'criar':
     wait('document.body.innerText.includes("Falta a chave")'); shot('01-inicio')
     btn('Cadastrar chave'); wait('document.querySelector(".page-body form")')
     i=xp('//span[text()="Endereço da API"]/following-sibling::input'); clear(i); typ(i,'http://127.0.0.1:8099')
@@ -185,4 +189,6 @@ else:
     arrasta(2,'10-segurando'); time.sleep(.3); shot('10-code'); arrasta(1); time.sleep(.3)
     click(el('[aria-label="Central"]')); time.sleep(.4); shot('10-central'); btn('Projetos'); click(el('[aria-label="Opções de Contador"]')); time.sleep(.4); shot('10-passar'); click(el('[aria-label="Fechar"]')); js('history.back()'); time.sleep(.5)
     click(el('[aria-label="Conversas"]')); time.sleep(.5); shot('11-menu')
-    js('history.back()'); time.sleep(.5); assert js('return document.querySelector(".app").dataset.view==""'), 'voltar não fechou o menu'; end()
+    js('history.back()'); time.sleep(.5); assert js('return document.querySelector(".app").dataset.view==""'), 'voltar não fechou o menu'
+    # Só projetos do Code: é assim que o próximo passo encontra a pasta depois de reinstalar.
+    js('const c=(cmd,args={})=>window.__TAURI_INTERNALS__.invoke("lumna",{cmd,args});c("boot").then(b=>Promise.all(b.projects.filter(p=>p.kind=="projeto").map(p=>c("project_move",{id:p.id,kind:"code"})))).then(()=>document.body.dataset.pronto=1)'); wait('document.body.dataset.pronto'); end()
