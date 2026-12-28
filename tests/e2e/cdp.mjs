@@ -8,6 +8,13 @@ const [step, endpoint, model] = process.argv.slice(2);
 const shots = process.env.SHOTS ?? "telas";
 mkdirSync(shots, { recursive: true });
 
+// Uma tela travada segura as chamadas do Playwright sem prazo; aqui o roteiro sempre termina e diz onde parou.
+let at = "ligando na tela";
+setTimeout(() => {
+  console.log("sem resposta em:", at);
+  process.exit(1);
+}, 300000);
+
 async function connect() {
   // O WebView do Android derruba a conexão de connectOverCDP: não aceita os comandos de navegador inteiro.
   if (endpoint.startsWith("android:")) {
@@ -31,7 +38,13 @@ async function connect() {
 }
 const page = await connect();
 page.setDefaultTimeout(60000);
-const shot = (n) => page.screenshot({ path: `${shots}/${n}.png` }).catch(() => {});
+at = "tela ligada";
+console.log(at, page.url());
+const shot = (n) => {
+  at = `foto ${n}`;
+  console.log(at);
+  return page.screenshot({ path: `${shots}/${n}.png`, timeout: 15000 }).catch(() => {});
+};
 const send = async (t) => {
   await page.getByLabel("Mensagem", { exact: true }).fill(t);
   await page.getByLabel("Enviar").click();
@@ -121,18 +134,18 @@ try {
     await page.locator(".preview-errors", { hasText: "quebrou" }).waitFor();
     await page.getByLabel("Fechar prévia").click();
     // Segura os pontinhos, arrasta até o Code e solta.
-    const at = await page.evaluate(() => {
+    const dots = await page.evaluate(() => {
       const r = [...document.querySelectorAll(".dots")].find((d) => d.offsetWidth).getBoundingClientRect();
       return { x: r.x, y: r.y + r.height / 2, w: r.width, k: devicePixelRatio };
     });
     if (endpoint.startsWith("android:")) {
       // Toque de verdade, pelo sistema: a página não pode rolar nem perder o dedo no caminho.
-      const px = (v) => String(Math.round(v * at.k));
-      execFileSync("adb", ["shell", "input", "swipe", px(at.x + at.w / 2), px(at.y), px(at.x + at.w * 0.75), px(at.y), "700"]);
+      const px = (v) => String(Math.round(v * dots.k));
+      execFileSync("adb", ["shell", "input", "swipe", px(dots.x + dots.w / 2), px(dots.y), px(dots.x + dots.w * 0.75), px(dots.y), "700"]);
     } else {
-      await page.mouse.move(at.x + at.w / 2, at.y);
+      await page.mouse.move(dots.x + dots.w / 2, dots.y);
       await page.mouse.down();
-      await page.mouse.move(at.x + at.w * 0.75, at.y, { steps: 8 });
+      await page.mouse.move(dots.x + dots.w * 0.75, dots.y, { steps: 8 });
       await page.mouse.up();
     }
     await page.locator('.app[data-area="code"]').waitFor();
@@ -143,6 +156,8 @@ try {
   }
   console.log(step, "ok");
 } catch (e) {
+  console.log("falhou depois de:", at, String(e).slice(0, 600));
+  at = "diagnóstico da falha";
   const frames = await Promise.race([
     page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r("desenhando")))),
     new Promise((r) => setTimeout(() => r("sem quadros novos"), 3000)),

@@ -19,6 +19,7 @@ finish() {
   adb exec-out screencap -p > telas/android-final.png
   if [ $code -ne 0 ]; then
     echo "processo do app: $(adb shell pidof $pkg)"
+    adb shell top -b -n 1 -m 12
     adb shell cat /proc/net/unix | grep devtools
     adb shell dumpsys activity activities | grep -E "ResumedActivity|mFocusedApp"
     # Uma janela do sistema por cima (como "não está respondendo") para os quadros da tela do app.
