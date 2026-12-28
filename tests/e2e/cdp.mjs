@@ -158,9 +158,11 @@ try {
     }
     await page.locator('.app[data-area="code"]').waitFor();
     await send("faz um app contador azul");
+    // No celular o cartão fica na aba Conversa: conferir antes de abrir as diferenças.
+    await page.getByRole("button", { name: "Rodar projeto" }).last().waitFor();
+    await shot("rodar");
     await page.getByRole("button", { name: "Ver diferenças" }).last().click();
     await page.locator(".code-lines [data-o='+']").first().waitFor();
-    await page.getByRole("button", { name: "Rodar projeto" }).last().waitFor({ state: "attached" });
     await shot("code");
   }
   console.log(step, "ok");
