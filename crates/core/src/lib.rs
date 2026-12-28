@@ -4,6 +4,7 @@
 pub mod api;
 pub mod context;
 pub mod db;
+pub mod emma;
 pub mod engine;
 pub mod files;
 pub mod gate;

@@ -30,6 +30,8 @@ export type Voice = {
 };
 export type Boot = {
   projects: Project[]; activity: Record<string, string>; providers: Provider[]; models: Model[]; profiles: Profile[];
+  /** Personalidade única, com o modelo e o esforço que valem para toda especialidade que não escolher os seus. */
+  emma: { personality: string; model_id: string; effort: string };
   voice: Voice; task_limit_usd: number; idle_secs: number; vault: { persistent: boolean; text: string };
 };
 export type ProjectData = {

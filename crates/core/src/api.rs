@@ -3,7 +3,7 @@
 use crate::db::new_id;
 use crate::engine::Start;
 use crate::model::*;
-use crate::{err, files, git, keys, library, media, memory, mirror, preview, voice, Engine, Error, Result};
+use crate::{emma, err, files, git, keys, library, media, memory, mirror, preview, voice, Engine, Error, Result};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -30,7 +30,7 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
             json!({
                 "projects": db.projects()?, "activity": db.activity()?.into_iter().collect::<std::collections::HashMap<_, _>>(), "providers": providers, "models": db.models()?, "profiles": db.profiles()?,
                 "task_limit_usd": db.task_limit(), "idle_secs": db.idle_secs(),
-                "voice": voice::state(e)?,
+                "voice": voice::state(e)?, "emma": emma::state(db)?,
                 "vault": {"persistent": e.secrets.persistent(), "text": e.secrets.describe()},
             })
         }
@@ -80,7 +80,7 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
             })
         }
         "conversation_create" => {
-            let profile = db.profiles()?.into_iter().next().ok_or(Error("Nenhum perfil cadastrado.".into()))?;
+            let profile = db.profiles()?.into_iter().next().ok_or(Error("Nenhuma especialidade cadastrada.".into()))?;
             let pid = a["profile_id"].as_str().unwrap_or(&profile.id);
             json!(db.save_conversation(&new_id(), s(a, "project_id")?, "", pid)?)
         }
@@ -142,10 +142,13 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
         }
         "delete" => {
             let t = s(a, "table")?;
-            if !["memory_items", "records", "providers", "models"].contains(&t) {
+            if !["memory_items", "records", "providers", "models", "profiles"].contains(&t) {
                 return err("Exclusão não permitida.");
             }
             let id = s(a, "id")?;
+            if t == "profiles" && db.profiles()?.len() < 2 {
+                return err("A Emma precisa de pelo menos uma especialidade.");
+            }
             if t == "providers" {
                 e.secrets.delete(id)?;
             }
@@ -289,9 +292,14 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
             json!(m)
         }
         "profile_save" => {
-            db.save_profile(&de(&a["profile"])?)?;
+            json!(emma::save_skill(db, de(&a["profile"])?)?)
+        }
+        "emma_save" => {
+            emma::save(db, s(a, "personality")?, s(a, "model_id")?, s(a, "effort")?)?;
             Value::Null
         }
+        "emma_export" => json!(emma::export(e)?),
+        "emma_import" => emma::import(e, s(a, "text")?)?,
         "settings_save" => {
             let limit = a["task_limit_usd"].as_f64().filter(|v| (0.01..=1000.0).contains(v));
             let idle = a["idle_secs"].as_u64().filter(|v| (10..=900).contains(v));

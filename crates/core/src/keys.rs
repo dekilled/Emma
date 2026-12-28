@@ -158,6 +158,9 @@ fn xml(text: &str) -> Result<Vec<Entry>> {
     let doc = roxmltree::Document::parse(text).map_err(|e| {
         Error(format!("O XML tem um erro perto da linha {}. Confira se todas as etiquetas abrem e fecham.", e.pos().row))
     })?;
+    if doc.root_element().tag_name().name() == "emma" {
+        return err("Este arquivo é a configuração completa da Emma. Importe em Configurações, Personalidade.");
+    }
     let mut out = Entries::default();
     for n in doc.descendants().filter(|n| n.is_element()) {
         let leaf = !n.children().any(|c| c.is_element());
@@ -245,7 +248,43 @@ fn check(e: Entry) -> Result<Ready> {
 
 /// Cadastra todos os provedores do arquivo, ou nenhum se algum estiver errado.
 pub fn import(e: &std::sync::Arc<Engine>, text: &str) -> Result<Value> {
-    let all = entries(text)?;
+    load(e, entries(text)?)
+}
+
+/// Nome do serviço conhecido, e se o endereço é o de fábrica dele.
+pub fn service_of(p: &Provider) -> (Option<&'static str>, bool) {
+    if let Some(k) = KNOWN.iter().find(|k| k.2 == p.kind && k.3 == p.base_url) {
+        return (Some(k.1), true);
+    }
+    // Endereço próprio: sem o serviço, a importação trataria como compatível com OpenAI.
+    (KNOWN.iter().find(|k| k.2 == p.kind && p.kind != "openai").map(|k| k.1), false)
+}
+
+/// Para a configuração completa: cadastra só quem veio com chave e devolve quem ainda está sem nenhuma.
+pub fn import_filled(e: &std::sync::Arc<Engine>, text: &str) -> Result<(Vec<String>, Vec<String>)> {
+    let (bare, mut full): (Vec<_>, Vec<_>) = xml(text)?.into_iter().filter(|x| !x.is_empty()).partition(|x| x.key.is_empty() || plain(&x.key).contains("colesuachave"));
+    let mut missing = vec![];
+    for b in bare {
+        let name = if b.name.is_empty() { b.service.clone() } else { b.name.clone() };
+        let mut ready = false;
+        for p in e.db.providers()?.iter().filter(|p| plain(&p.name) == plain(&name)) {
+            ready |= e.secrets.get(&p.id)?.is_some() || p.base_url.starts_with("http://");
+        }
+        // Serviço na própria rede costuma não ter chave.
+        if !ready && b.url.starts_with("http://") {
+            full.push(Entry { name, service: String::new(), key: String::new(), url: b.url, models: b.models });
+        } else if !ready && !looks_like_key(&name) {
+            missing.push(name);
+        }
+    }
+    if full.is_empty() {
+        return Ok((vec![], missing));
+    }
+    let done = load(e, full)?;
+    Ok((done.as_array().into_iter().flatten().filter_map(|d| d["name"].as_str().map(String::from)).collect(), missing))
+}
+
+fn load(e: &std::sync::Arc<Engine>, all: Vec<Entry>) -> Result<Value> {
     if !all.iter().any(|x| !x.key.is_empty() || !x.service.is_empty()) {
         return err("Não achei nenhum provedor neste arquivo. Ele precisa das linhas Nome, Provedor e Chave de API.");
     }

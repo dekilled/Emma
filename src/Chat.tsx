@@ -281,7 +281,7 @@ function Listen({ id, text, onError }: { id: string; text: string; onError: (e: 
 
 export default function Chat({ boot, conv, data, live, onSend, onResume, onStop, onSettings, onOpen, onCommit, onCode, onError, reload, area, project, info, nav }: Props) {
   const files = info?.files.map((f) => f.path) ?? [];
-  const [profile, setProfile] = useState(conv?.profile_id ?? (boot.profiles.find((p) => area === "code" && p.key === "code") ?? boot.profiles[0])?.id);
+  const [profile, setProfile] = useState((boot.profiles.find((p) => p.id === conv?.profile_id) ?? boot.profiles.find((p) => !conv && area === "code" && p.key === "code") ?? boot.profiles[0])?.id);
   const [text, setText] = useState("");
   const [error, setError] = useState("");
   const [limit, setLimit] = useState(false);
@@ -320,7 +320,8 @@ export default function Chat({ boot, conv, data, live, onSend, onResume, onStop,
     if (t.status === "done" && boot.voice.can_speak) say(reply.id, reply.text).catch(onError);
   }, [data, live, boot, onError]);
 
-  const model = boot.models.find((m) => m.id === boot.profiles.find((p) => p.id === profile)?.model_id);
+  const own = boot.profiles.find((p) => p.id === profile)?.model_id;
+  const model = boot.models.find((m) => m.id === own) ?? boot.models.find((m) => m.id === boot.emma.model_id);
   const provider = boot.providers.find((p) => p.id === model?.provider_id);
   const ready = provider && (provider.has_key || provider.kind === "openai");
 
@@ -452,13 +453,13 @@ export default function Chat({ boot, conv, data, live, onSend, onResume, onStop,
           {text.trim() || attached.length || sending ? <button className="send" aria-label="Enviar" disabled={sending}><ArrowUp /></button>
             : <button type="button" className="send" aria-label="Gravar áudio" title="Gravar áudio" aria-busy={hearing} disabled={hearing} onClick={mic}><Mic /></button>}
         </div>}
-        <button type="button" className="spent" aria-expanded={limit} title="Perfil, modelo e gasto" onClick={() => setLimit(!limit)}>
-          Perfil {boot.profiles.find((p) => p.id === profile)?.name}
+        <button type="button" className="spent" aria-expanded={limit} title="Especialidade, modelo e gasto" onClick={() => setLimit(!limit)}>
+          {boot.profiles.find((p) => p.id === profile)?.name}
         </button>
         {limit && (
           <div className="options">
             <p className="dim">{model ? model.name.replace(/^claude-/, "") : "Sem modelo"}, {usd(spent)} nesta conversa{info && `, ${usd(info.spending.month)} neste mês`}</p>
-            <div className="chips" role="radiogroup" aria-label="Perfil">
+            <div className="chips" role="radiogroup" aria-label="Especialidade">
               {boot.profiles.map((p) => <button type="button" key={p.id} role="radio" aria-checked={p.id === profile} onClick={() => setProfile(p.id)}>{p.name}</button>)}
             </div>
             <Limit boot={boot} reload={reload} onDone={() => setLimit(false)} />

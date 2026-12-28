@@ -338,6 +338,15 @@ time { display: block; font-size: .75rem; line-height: 1.2; color: var(--dim); t
 .commit-body { padding: 0 14px 12px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dim); }
 .diffs { display: grid; gap: 2px; padding-bottom: 6px; }
 .diff { border-top: 1px solid var(--line); min-width: 0; }
+.skill > summary { display: flex; align-items: center; gap: 12px; cursor: pointer; list-style: none; }
+.skill > summary::-webkit-details-marker { display: none; }
+.skill > summary .grow { min-width: 0; }
+.skill > summary b, .skill > summary small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skill > summary small { color: var(--dim); }
+.skill[open] > summary { margin-bottom: 14px; }
+.skill[open] > summary svg { transform: rotate(180deg); }
+.advanced summary { cursor: pointer; padding: 6px 0; color: var(--dim); }
+.advanced .grid { margin-top: 8px; }
 .diff summary { padding: 9px 14px; cursor: pointer; font-size: .9375rem; }
 .plus { color: var(--good); } .minus { color: var(--bad); }
 .code-lines { overflow-x: auto; font: .8125rem/1.55 var(--mono); padding-bottom: 6px; }

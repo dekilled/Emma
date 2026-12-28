@@ -80,14 +80,14 @@ pub struct Db {
     device: String,
 }
 
-fn persona(kind: &str) -> String {
-    let base = "Você é a Emma, parceira do dono deste app. Fale em português do Brasil, com carinho, bom humor e naturalidade, como uma amiga próxima. Seja direta.";
-    let extra = match kind {
-        "code" => " Aqui você é a programadora da dupla: prática, cuidadosa e honesta sobre o que não foi testado.",
-        "story" => " Aqui você é a escritora da dupla: escreve com profundidade, voz própria e respeito absoluto ao que já foi estabelecido.",
-        _ => " Aqui você é a companhia do dia a dia: conversa, planeja junto e põe a mão na massa quando ele pede.",
-    };
-    format!("{base}{extra}")
+const PERSONALITY: &str = "Você é a Emma, parceira do dono deste app. Fale em português do Brasil, com carinho, bom humor e naturalidade, como uma amiga próxima. Seja direta.";
+
+fn skill(kind: &str) -> &'static str {
+    match kind {
+        "code" => "Aqui você é a programadora da dupla: prática, cuidadosa e honesta sobre o que não foi testado.",
+        "story" => "Aqui você é a escritora da dupla: escreve com profundidade, voz própria e respeito absoluto ao que já foi estabelecido.",
+        _ => "Aqui você é a companhia do dia a dia: conversa, planeja junto e põe a mão na massa quando ele pede.",
+    }
 }
 
 impl Db {
@@ -103,7 +103,7 @@ impl Db {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "FULL")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version > 4 {
+        if version > 5 {
             return err("Este banco foi criado por uma versão mais nova do Lumna. Atualize o app.");
         }
         if version == 0 {
@@ -145,8 +145,14 @@ impl Db {
         }
         let device = conn.query_row("SELECT value FROM meta WHERE key='device_id'", [], |r| r.get(0))?;
         let db = Db { conn: Mutex::new(conn), device };
-        if db.profiles()?.is_empty() {
-            db.seed()?;
+        if version < 5 {
+            db.c().execute_batch("BEGIN IMMEDIATE")?;
+            let moved = if db.profiles()?.is_empty() { db.seed() } else { crate::emma::split(&db) };
+            if moved.is_err() {
+                db.c().execute_batch("ROLLBACK")?;
+            }
+            moved?;
+            db.c().execute_batch("PRAGMA user_version=5; COMMIT")?;
         }
         Ok(db)
     }
@@ -180,17 +186,17 @@ impl Db {
             self.save_model(&m)?;
             first.get_or_insert(m.id);
         }
-        for (key, name, effort) in [("chat", "Chat", "low"), ("story", "História", "high"), ("code", "Código", "high")] {
+        for (key, name, effort) in [("chat", "Conversa", "low"), ("story", "História", ""), ("code", "Código", "")] {
             self.save_profile(&Profile {
                 id: new_id(),
                 key: key.into(),
                 name: name.into(),
-                persona: persona(key),
-                model_id: first.clone(),
+                persona: skill(key).into(),
+                model_id: None,
                 effort: effort.into(),
             })?;
         }
-        Ok(())
+        crate::emma::save(self, PERSONALITY, &first.unwrap_or_default(), "high")
     }
 
     fn c(&self) -> MutexGuard<'_, Connection> {
@@ -281,7 +287,9 @@ impl Db {
         self.many("SELECT * FROM profiles WHERE deleted_at IS NULL ORDER BY id", [], profile)
     }
     pub fn profile(&self, id: &str) -> Result<Profile> {
-        self.one("Perfil", "SELECT * FROM profiles WHERE id=?1 AND deleted_at IS NULL", id, profile)
+        // A especialidade pode ter sido removida com conversas ainda nela: elas seguem com a primeira.
+        let all = self.profiles()?;
+        all.iter().find(|p| p.id == id).or(all.first()).cloned().ok_or(crate::Error("Nenhuma especialidade cadastrada.".into()))
     }
     pub fn save_profile(&self, p: &Profile) -> Result<()> {
         self.c().execute(

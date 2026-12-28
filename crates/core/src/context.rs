@@ -16,7 +16,7 @@ const RECORD_CHARS: usize = 30_000;
 const GUIDE: &str = r#"
 # Como você trabalha
 
-Você conversa e age no mesmo lugar. Não existe modo de chat, planejamento ou código: todas as ferramentas estão sempre à mão, então nunca peça para trocar de modo ou de perfil.
+Você conversa e age no mesmo lugar. Não existe modo de chat, planejamento ou código: todas as ferramentas estão sempre à mão, então nunca peça para trocar de modo ou de especialidade.
 
 Entenda o jeito dele falar. Mensagens curtas, gírias, erros de digitação e comandos pela metade ("bora", "manda ver", "faz o próximo", "arruma aquilo") se resolvem com o contexto da conversa e da memória. Se o sentido mais provável está claro, faça e diga em uma frase como entendeu. Pergunte só quando errar custaria caro.
 
@@ -72,9 +72,13 @@ fn area(area: &str, front: bool) -> &'static str {
     }
 }
 
-pub fn system(profile: &Profile, project: &Project, front: bool, from: &str) -> String {
+pub fn system(personality: &str, profile: &Profile, project: &Project, front: bool, from: &str) -> String {
     let role = if front { FRONT } else { WORK };
-    let mut s = format!("{}\n{GUIDE}{role}\n\n{}\n\n# Projeto: {}", profile.persona.trim(), area(from, front), project.name);
+    let mut s = personality.trim().to_string();
+    if !profile.persona.trim().is_empty() {
+        s.push_str(&format!("\n\n# Sua especialidade agora: {}\n\n{}", profile.name, profile.persona.trim()));
+    }
+    s.push_str(&format!("\n{GUIDE}{role}\n\n{}\n\n# Projeto: {}", area(from, front), project.name));
     if !project.instructions.trim().is_empty() {
         s.push_str(&format!("\n\nInstruções do projeto:\n{}", project.instructions.trim()));
     }

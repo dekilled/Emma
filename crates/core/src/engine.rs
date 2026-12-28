@@ -6,7 +6,7 @@ use crate::gate::{self, Facts, Rule};
 use crate::model::*;
 use crate::provider::{self, Delta, Failure, Request, Stop};
 use crate::secrets::SecretStore;
-use crate::{context, err, files, git, media, memory, mirror, tools, Error, Result};
+use crate::{context, emma, err, files, git, media, memory, mirror, tools, Error, Result};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -145,7 +145,7 @@ impl Engine {
         let name: String = first.trim().chars().take(48).collect();
         let dir = free_dir(&self.projects_dir.read().unwrap().join(CHATS), &mirror::safe_name(&name));
         std::fs::create_dir_all(&dir)?;
-        let Some(profile) = self.db.profiles()?.into_iter().next() else { return err("Nenhum perfil cadastrado.") };
+        let Some(profile) = self.db.profiles()?.into_iter().next() else { return err("Nenhuma especialidade cadastrada.") };
         let p = self.db.save_project(&new_id(), &name, "", &dir.to_string_lossy())?;
         let p = self.db.set_project_kind(&p.id, "chat")?;
         let c = self.db.save_conversation(&new_id(), &p.id, &name, &profile.id)?;
@@ -285,8 +285,8 @@ impl Engine {
         let project = self.db.project(&conv.project_id)?;
         let root = self.root(&project.id)?;
         let profile = self.db.profile(s.profile_id)?;
-        let Some(model_id) = profile.model_id.clone() else {
-            return err(format!("Escolha um modelo para o perfil {} nas configurações.", profile.name));
+        let Some(model_id) = emma::resolve(&self.db, &profile)?.0 else {
+            return err("Escolha um modelo para a Emma em Configurações, Personalidade, Avançado.");
         };
         self.access(&self.db.model(&model_id)?)?;
         self.sync(&project.id)?;
@@ -329,7 +329,7 @@ impl Engine {
     }
 
     fn add(&self, task: &Task, profile: &Profile, project: &Project, root: &Path) -> Result<()> {
-        self.db.add_task(task, &context::system(profile, project, task.parent_id.is_none(), &task.area))?;
+        self.db.add_task(task, &context::system(&emma::personality(&self.db)?, profile, project, task.parent_id.is_none(), &task.area))?;
         // O que está na fila lê o projeto só quando começar, já com o que o pedido anterior mudou.
         if task.status == "queued" { Ok(()) } else { self.brief(task, root) }
     }
@@ -658,8 +658,9 @@ impl Engine {
         let root = self.root(&task.project_id)?;
         let front = task.parent_id.is_none();
         let profile = self.db.profile(&task.profile_id)?;
-        // Na conversa vale a rapidez; o esforço do perfil vai para o trabalho.
-        let effort = if front { "low" } else { profile.effort.as_str() };
+        // Na conversa vale a rapidez; o esforço escolhido vai para o trabalho.
+        let chosen = emma::resolve(&self.db, &profile)?.1;
+        let effort = if front { "low" } else { chosen.as_str() };
         let model = self.db.model(&task.model_id)?;
         let (prov, key) = self.access(&model)?;
         let project = self.db.project(&task.project_id)?;
@@ -797,7 +798,7 @@ impl Engine {
             match reply.stop {
                 Stop::Refused => {
                     return Ok(End::Failed(format!(
-                        "O modelo recusou este pedido pelas regras do provedor{}. Você pode reformular ou trocar o modelo do perfil.",
+                        "O modelo recusou este pedido pelas regras do provedor{}. Você pode reformular ou trocar o modelo da especialidade.",
                         reply.note.map(|n| format!(" ({n})")).unwrap_or_default()
                     )))
                 }
@@ -924,7 +925,7 @@ impl Engine {
 
     fn finish(&self, shown: &str) -> Result<End> {
         if shown.trim().is_empty() {
-            return Ok(End::Done(Some("O modelo respondeu vazio duas vezes seguidas. Mande de novo ou troque o modelo do perfil.".into())));
+            return Ok(End::Done(Some("O modelo respondeu vazio duas vezes seguidas. Mande de novo ou troque o modelo da especialidade.".into())));
         }
         Ok(End::Done(None))
     }

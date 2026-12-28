@@ -1,6 +1,6 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile } from "@tauri-apps/plugin-fs";
-import { AudioLines, Brain, FileDown, FileUp, Folder, Gauge, HardDrive, KeyRound, Play, Plus, Sparkles, Trash2 } from "lucide-react";
+import { AudioLines, ChevronDown, Brain, FileDown, FileUp, Folder, Gauge, HardDrive, KeyRound, Play, Plus, Sparkles, Trash2 } from "lucide-react";
 import { FormEvent, useEffect, useState } from "react";
 import { Boot, call, filesHidden, isAndroid, MemoryItem, Model, Profile, Project, Provider } from "./api";
 import { pickedName, ShowFolder, toB64 } from "./Files";
@@ -74,7 +74,7 @@ export type Section = "models" | "voice" | "emma" | "memory" | "limits" | "stora
 export const SECTIONS: { key: Section; name: string; hint: string; icon: typeof Plus }[] = [
   { key: "models", name: "Modelos e chaves", hint: "Provedores, preços e importação", icon: KeyRound },
   { key: "voice", name: "Voz", hint: "Mandar áudio e ouvir a Emma", icon: AudioLines },
-  { key: "emma", name: "Instruções da Emma", hint: "Personalidade, modelo e esforço de cada perfil", icon: Sparkles },
+  { key: "emma", name: "Personalidade", hint: "O jeito da Emma, especialidades e importação por XML", icon: Sparkles },
   { key: "memory", name: "Memória geral", hint: "O que a Emma lembra em todas as conversas", icon: Brain },
   { key: "limits", name: "Limites", hint: "Gasto por trabalho e tempo de espera", icon: Gauge },
   { key: "storage", name: "Armazenamento", hint: "Onde seus projetos ficam", icon: HardDrive },
@@ -100,8 +100,8 @@ export function Settings({ boot, section, onSection, reload, onAsk }: { boot: Bo
   if (section === "emma")
     return (
       <>
-        <p className="dim">O perfil muda a voz, o modelo e o esforço. Todos conversam, escrevem arquivos e atualizam a memória.</p>
-        {boot.profiles.map((p) => <ProfileCard key={p.id} p={p} boot={boot} reload={reload} />)}
+        <ImportEmma reload={async () => { await reload(); setRound((n) => n + 1); }} />
+        <Personality key={round} boot={boot} reload={reload} onAsk={onAsk} />
       </>
     );
   if (section === "voice") return <VoiceForm boot={boot} reload={reload} />;
@@ -325,29 +325,106 @@ function ModelForm({ m, reload, onDone }: { m: Model; reload: () => Promise<void
   );
 }
 
-function ProfileCard({ p, boot, reload }: { p: Profile; boot: Boot; reload: () => Promise<void> }) {
-  const [v, setV] = useState(p);
-  const { run, note } = useSave(reload);
+const EFFORTS = [["low", "Baixo"], ["medium", "Médio"], ["high", "Alto"]];
+
+function Advanced({ boot, model, effort, onChange, own }: { boot: Boot; model: string; effort: string; onChange: (model: string, effort: string) => void; own?: boolean }) {
   return (
-    <form className="block stack" onSubmit={(e) => { e.preventDefault(); run(() => call("profile_save", { profile: v })); }}>
+    <details className="advanced">
+      <summary>Avançado</summary>
       <div className="grid">
-        <Field label="Nome"><input value={v.name} onChange={(e) => setV({ ...v, name: e.target.value })} /></Field>
         <Field label="Modelo">
-          <select value={v.model_id ?? ""} onChange={(e) => setV({ ...v, model_id: e.target.value || null })}>
-            <option value="">Escolha</option>
+          <select value={model} onChange={(e) => onChange(e.target.value, effort)}>
+            <option value="">{own ? "O mesmo da Emma" : "Escolha"}</option>
             {boot.models.map((m) => <option key={m.id} value={m.id}>{m.name} ({boot.providers.find((x) => x.id === m.provider_id)?.name})</option>)}
           </select>
         </Field>
-        <Field label="Esforço">
-          <select value={v.effort} onChange={(e) => setV({ ...v, effort: e.target.value })}>
-            <option value="low">Baixo</option><option value="medium">Médio</option><option value="high">Alto</option>
+        <Field label="Nível de esforço" hint={own ? undefined : "Vale para os trabalhos. Na conversa ela responde rápido."}>
+          <select value={effort} onChange={(e) => onChange(model, e.target.value)}>
+            {own && <option value="">O mesmo da Emma</option>}
+            {EFFORTS.map(([k, n]) => <option key={k} value={k}>{n}</option>)}
           </select>
         </Field>
       </div>
-      <Field label="Personalidade"><textarea rows={5} value={v.persona} onChange={(e) => setV({ ...v, persona: e.target.value })} /></Field>
+    </details>
+  );
+}
+
+function Personality({ boot, reload, onAsk }: { boot: Boot; reload: () => Promise<void>; onAsk: Ask }) {
+  const [v, setV] = useState({ ...boot.emma, effort: boot.emma.effort || "high" });
+  const [adding, setAdding] = useState(false);
+  const { run, note } = useSave(reload);
+  return (
+    <>
+      <form className="block stack" onSubmit={(e) => { e.preventDefault(); run(() => call("emma_save", v)); }}>
+        <Field label="Personalidade" hint="O jeito dela em todo lugar. Você escreve uma vez só."><textarea rows={7} value={v.personality} onChange={(e) => setV({ ...v, personality: e.target.value })} /></Field>
+        <Advanced boot={boot} model={v.model_id} effort={v.effort} onChange={(model_id, effort) => setV({ ...v, model_id, effort })} />
+        {note}
+        <div className="buttons"><button className="primary">Salvar personalidade</button></div>
+      </form>
+      <h3>Especialidades</h3>
+      <p className="dim">O que ela sabe fazer a mais. Você escolhe uma embaixo da mensagem, e ela se soma à personalidade.</p>
+      {boot.profiles.map((p) => <SkillCard key={p.id} p={p} boot={boot} reload={reload} onAsk={onAsk} />)}
+      {adding ? <SkillCard p={{ id: "", key: "", name: "", persona: "", model_id: null, effort: "" }} boot={boot} reload={async () => { await reload(); setAdding(false); }} onAsk={onAsk} onCancel={() => setAdding(false)} />
+        : <button onClick={() => setAdding(true)}><Plus /> Nova especialidade</button>}
+    </>
+  );
+}
+
+function SkillCard({ p, boot, reload, onAsk, onCancel }: { p: Profile; boot: Boot; reload: () => Promise<void>; onAsk: Ask; onCancel?: () => void }) {
+  const [v, setV] = useState(p);
+  const { run, note } = useSave(reload);
+  const form = (
+    <form className="stack" onSubmit={(e) => { e.preventDefault(); run(() => call("profile_save", { profile: v })); }}>
+      <Field label="Nome"><input value={v.name} placeholder="Roteirista, professora, nutricionista" onChange={(e) => setV({ ...v, name: e.target.value })} /></Field>
+      <Field label="O que ela faz nessa especialidade"><textarea rows={4} value={v.persona} onChange={(e) => setV({ ...v, persona: e.target.value })} /></Field>
+      <Advanced own boot={boot} model={v.model_id ?? ""} effort={v.effort} onChange={(m, effort) => setV({ ...v, model_id: m || null, effort })} />
       {note}
-      <div className="buttons"><button className="primary">Salvar perfil</button></div>
+      <div className="buttons">
+        {onCancel && <button type="button" onClick={onCancel}>Cancelar</button>}
+        {p.id && boot.profiles.length > 1 && <button type="button" className="danger" onClick={() => onAsk({ text: `Remover a especialidade ${p.name}? As conversas continuam, com a primeira especialidade da lista.`, yes: "Remover especialidade", run: () => run(() => call("delete", { table: "profiles", id: p.id })) })}>Remover</button>}
+        <button className="primary">Salvar especialidade</button>
+      </div>
     </form>
+  );
+  // Recolhidas, para a lista caber na tela; a nova já nasce aberta.
+  if (!p.id) return <div className="block">{form}</div>;
+  return <details className="block skill"><summary><span className="grow"><b>{p.name}</b><small>{p.persona || "Sem instruções ainda"}</small></span><ChevronDown /></summary>{form}</details>;
+}
+
+/** Um XML com tudo: personalidade, especialidades, modelos, voz, limites e provedores. */
+function ImportEmma({ reload }: { reload: () => Promise<void> }) {
+  const [state, setState] = useState<{ error?: string; ok?: string }>({});
+  const run = async (f: () => Promise<string | undefined>) => {
+    try {
+      const ok = await f();
+      if (ok) setState({ ok });
+    } catch (e) {
+      setState({ error: String(e) });
+    }
+  };
+  const importar = () => run(async () => {
+    const f = await open(isAndroid ? {} : { filters: [{ name: "Configuração da Emma", extensions: ["xml"] }] });
+    if (!f) return;
+    const { done, missing } = await call<{ done: string[]; missing: string[] }>("emma_import", { text: new TextDecoder().decode(await readFile(f)) });
+    await reload();
+    return `Importado: ${done.join(", ")}.` + (missing.length ? ` Ainda falta ${missing.join(", ")}.` : "");
+  });
+  const salvar = () => run(async () => {
+    const to = await save({ defaultPath: "emma.xml", filters: [{ name: "XML", extensions: ["xml"] }] });
+    if (!to) return;
+    await writeFile(to, new TextEncoder().encode(await call<string>("emma_export")));
+    return "Arquivo salvo, sem as suas chaves.";
+  });
+  return (
+    <div className="stack">
+      <p className="dim">Configure tudo de uma vez por um arquivo XML. Salve o atual, edite e importe de volta. O que não estiver no arquivo fica como está.</p>
+      <div className="inline wrap">
+        <button type="button" onClick={importar}><FileUp /> Importar XML</button>
+        <button type="button" className="quiet" onClick={salvar}><FileDown /> Salvar XML atual</button>
+      </div>
+      {state.error && <p className="form-error" role="alert">{state.error}</p>}
+      {state.ok && <p className="form-ok" role="status">{state.ok}</p>}
+    </div>
   );
 }
 

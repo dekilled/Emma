@@ -97,6 +97,15 @@ else:
     wait('document.querySelector(".pending img")'); shot('08-anexo'); typ(el('.box textarea'),'o que tem aqui?'); click(el('.send'))
     wait('document.body.innerText.includes("Vi a imagem")&&document.querySelector(".sent img")&&!document.querySelector(".pending")'); time.sleep(.3); shot('08-anexado')
     click(el('.sent button')); wait('document.querySelector(".picture img")'); js('history.back()'); wait('!document.querySelector(".picture")'); print('anexo: ok')
+    # Personalidade uma vez só; especialidade entra, aparece embaixo da mensagem e sai.
+    click(el('[aria-label="Central"]')); btn('Configurações'); click(xp('//button[.//b="Personalidade"]')); wait('document.querySelector(".page-body textarea")'); time.sleep(.5); shot('08b-personalidade')
+    btn('Nova especialidade'); typ(xp('(//input[starts-with(@placeholder,"Roteirista")])[last()]'),'Nutrição'); click(xp('(//button[contains(.,"Salvar especialidade")])[last()]'))
+    wait('[...document.querySelectorAll(".skill summary b")].some(b=>b.innerText==="Nutrição")'); shot('08c-especialidade')
+    js('window.__TAURI_INTERNALS__.invoke("lumna",{cmd:"emma_import",args:{text:"<emma><personalidade>Dengosa.</personalidade><especialidades><especialidade nome=\\"Nutrição\\">Cardápios.</especialidade></especialidades></emma>"}}).then(()=>location.reload())'); time.sleep(1.5); wait('document.querySelector(".hers")')
+    click(el('.spent')); wait('[...document.querySelectorAll(".options [role=radio]")].some(b=>b.innerText==="Nutrição")'); click(el('.spent'))
+    click(el('[aria-label="Central"]')); btn('Configurações'); click(xp('//button[.//b="Personalidade"]')); wait('document.querySelector(".page-body textarea")?.value==="Dengosa."')
+    click(xp('//summary[.//b="Nutrição"]')); time.sleep(.3); shot('08d-aberta'); click(xp('(//button[.="Remover"])[last()]')); btn('Remover especialidade'); wait('![...document.querySelectorAll(".skill summary b")].some(b=>b.innerText==="Nutrição")'); print('personalidade: ok')
+    js('location.reload()'); time.sleep(1.5); wait('document.querySelector(".hers")')
     # Sem serviço de voz o microfone explica o que falta; com ele, grava, vira texto e a resposta sai falada.
     click(el('[aria-label="Gravar áudio"]')); wait('document.querySelector(".composer .note")?.innerText.includes("serviço de voz")'); btn('Agora não')
     assert not js('return document.querySelector(".listen")'), 'ouvir sem voz cadastrada'

@@ -18,7 +18,8 @@ Agente pessoal que roda dentro do app, no Android, no Windows e no Linux. Só o 
 - A pasta do projeto é um espelho: `Memória do projeto.md` e `Fichas/<história>/` são arquivos comuns, e o que for editado neles por fora entra no app.
 - Prévia em tela cheia de apps feitos em HTML, CSS e JavaScript, isolada do Lumna, com os erros na tela e um botão para pedir a correção. Abre pelo botão acima da mensagem ou pelo botão na própria resposta, que também abre os textos gravados.
 - Explorador de arquivos no app: criar, renomear, mover, excluir (com cópia em `.lumna/lixeira`), fixar e abrir com o markdown formatado.
-- Perfis Chat, História e Código. Mudam a personalidade, o modelo e o esforço. Todos usam as mesmas ferramentas, então nenhum pede para trocar de modo.
+- Uma personalidade única e especialidades que você cria e remove (de fábrica: Conversa, História e Código). Todas usam as mesmas ferramentas, então nenhuma pede para trocar de modo. Modelo e esforço ficam em Avançado.
+- Configuração inteira num XML: personalidade, especialidades, modelos, voz, limites e provedores. O arquivo salvo pelo app nunca leva as chaves.
 - Memória do projeto (status, feito, pendente, onde paramos, instruções de trabalho), lida em toda tarefa e atualizada pela IA.
 - Leitura e escrita de arquivos só dentro da pasta do projeto. A versão anterior de cada arquivo fica em `.lumna/historico`.
 - Gasto por tarefa (a resposta e cada trabalho têm o próprio limite), projeto e mês. A tarefa pausa no limite (US$ 2 de fábrica), que se troca ali na conversa ou nas configurações.

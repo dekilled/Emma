@@ -1271,3 +1271,82 @@ async fn voz_propria_no_elevenlabs() {
     app.call("voice_save", json!({"provider_id": p["id"], "voice": "../x"}));
     assert!(call("speak", json!({"text": "Oi!"})).await.unwrap().is_err());
 }
+
+#[tokio::test]
+async fn personalidade_separada_e_configuracao_por_xml() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    let boot = || app.call("boot", json!({}));
+    let model = boot()["emma"]["model_id"].clone();
+    assert!(boot()["emma"]["personality"].as_str().unwrap().contains("Emma") && model != "");
+    // Sair e voltar pelo arquivo não muda nada, e nenhuma chave sai.
+    let p0 = boot()["providers"][0].clone();
+    app.call("provider_save", json!({"provider": p0, "key": "sk-ant-segredo-0123456789"}));
+    app.call("emma_save", json!({"personality": "Fale \"assim\" & <assado>.\nSempre.", "model_id": model, "effort": "medium"}));
+    let v = app.call("provider_save", json!({"provider": {"id": "", "name": "Estúdio", "kind": "elevenlabs", "base_url": "https://api.elevenlabs.io"}, "key": "chave-da-voz-0123456789"}));
+    app.call("voice_save", json!({"provider_id": v["id"], "voice": "abc123"}));
+    let before = boot();
+    let file = app.call("emma_export", json!({}));
+    let file = file.as_str().unwrap();
+    assert!(!file.contains("segredo") && !file.contains("chave-da-voz"), "{file}");
+    let got = app.call("emma_import", json!({"text": file}));
+    assert_eq!(got["missing"], json!([]), "{got}");
+    for k in ["emma", "profiles", "voice", "models", "providers", "task_limit_usd", "idle_secs"] {
+        assert_eq!(boot()[k], before[k], "{k}");
+    }
+    // Num aparelho novo, com as chaves preenchidas, tudo volta de uma vez.
+    let other = tempfile::tempdir().unwrap();
+    let novo = open(other.path());
+    let got = novo.call("emma_import", json!({"text": file}));
+    assert_eq!(got["missing"], json!(["a chave de Anthropic", "a chave de Estúdio", "o serviço de voz Estúdio"]));
+    let got = novo.call("emma_import", json!({"text": file.replace("COLE_SUA_CHAVE_AQUI", "sk-nova-0123456789")}));
+    assert_eq!(got["missing"], json!([]), "{got}");
+    let b = novo.call("boot", json!({}));
+    assert_eq!((&b["emma"]["personality"], &b["voice"]["voice"], &b["voice"]["using"]["name"]), (&before["emma"]["personality"], &json!("abc123"), &json!("Estúdio")));
+    assert_eq!(b["models"].as_array().unwrap().len(), before["models"].as_array().unwrap().len());
+
+    // Só o que está no arquivo muda; nome novo cria, nome igual atualiza.
+    let part = "<emma><especialidades><especialidade nome=\"história\" esforco=\"médio\">Terror.</especialidade><especialidade nome=\"Nutrição\" modelo=\"nao-existe\">Cardápios.</especialidade></especialidades></emma>";
+    let got = app.call("emma_import", json!({"text": part}));
+    assert_eq!(got["missing"], json!(["o modelo nao-existe"]));
+    let list = boot()["profiles"].as_array().unwrap().clone();
+    assert_eq!(list.len(), 4);
+    let of = |n: &str| list.iter().find(|p| p["name"] == n).unwrap().clone();
+    assert_eq!((&of("História")["persona"], &of("História")["effort"], &of("Nutrição")["persona"]), (&json!("Terror."), &json!("medium"), &json!("Cardápios.")));
+    assert_eq!(boot()["emma"], before["emma"]);
+    // Arquivo com erro não muda nada.
+    let bad = "<emma><personalidade>Outra</personalidade><limites gasto=\"0\"/></emma>";
+    assert!(dispatch(&app.e, "emma_import", &json!({"text": bad})).is_err());
+    assert_eq!(boot()["emma"], before["emma"]);
+
+    // Remover não prende as conversas que usavam a especialidade, e a última não sai.
+    let c = app.call("conversation_create", json!({"project_id": app.call("project_create", json!({"name": "P"}))["id"], "profile_id": of("Nutrição")["id"]}));
+    for p in &list {
+        let left = boot()["profiles"].as_array().unwrap().len();
+        assert_eq!(dispatch(&app.e, "delete", &json!({"table": "profiles", "id": p["id"]})).is_ok(), left > 1);
+    }
+    assert_eq!(app.e.db.profile(c["profile_id"].as_str().unwrap()).unwrap().name, "Nutrição");
+}
+
+#[tokio::test]
+async fn banco_antigo_junta_as_tres_personalidades() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = {
+        let app = open(dir.path());
+        let m = app.call("boot", json!({}))["emma"]["model_id"].clone();
+        for (mut p, extra) in app.call("boot", json!({}))["profiles"].as_array().unwrap().clone().into_iter().zip(["Aqui conversa.", "Aqui escreve.", "Aqui programa."]) {
+            p["persona"] = json!(format!("Você é a minha Emma, dengosa e esperta. {extra}"));
+            p["model_id"] = m.clone();
+            app.call("profile_save", json!({"profile": p}));
+        }
+        dir.path().join("lumna.db")
+    };
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute_batch("DELETE FROM meta WHERE key IN ('personality','base_model_id','base_effort'); PRAGMA user_version=4;").unwrap();
+    drop(c);
+    let app = open(dir.path());
+    let b = app.call("boot", json!({}));
+    assert_eq!(b["emma"]["personality"], "Você é a minha Emma, dengosa e esperta.");
+    assert_eq!(b["profiles"].as_array().unwrap().iter().map(|p| p["persona"].as_str().unwrap()).collect::<Vec<_>>(), ["Aqui conversa.", "Aqui escreve.", "Aqui programa."]);
+    assert!(b["emma"]["model_id"] != "" && b["profiles"][0]["model_id"].is_null());
+}
