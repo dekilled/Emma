@@ -72,7 +72,7 @@ if sys.argv[1] == 'criar':
     typ(el('.box textarea'),'tá aí?'); click(el('.send'))
     wait('document.body.innerText.includes("Tô aqui sim")&&!document.body.innerText.includes("O próximo é a chegada")',4); print('conversa durante o trabalho: ok')
     wait('document.body.innerText.includes("O próximo é a chegada ao farol")&&!document.querySelector(".working")'); time.sleep(.5); shot('03-chat')
-    btn('Ler 01.md'); wait('document.querySelector(".viewer h1")?.innerText=="Capítulo 1"'); click(el('.viewer header button')); wait('!document.querySelector(".viewer")'); print('ler pela bolha: ok')
+    btn('Ler 01'); wait('document.querySelector(".viewer h1")?.innerText=="Capítulo 1"'); click(el('.viewer header button')); wait('!document.querySelector(".viewer")'); print('ler pela bolha: ok')
     click(el('.spent')); i=el('.limit input'); clear(i); typ(i,'0,75'); btn('Salvar'); wait('!document.querySelector(".limit")'); click(el('.spent')); wait('document.querySelector(".limit input").value=="0,75"'); btn('Cancelar'); print('limite na conversa: ok')
     click(el('[aria-label="Memória e arquivos"]')); wait('document.querySelector(".panel textarea")?.value.includes("Lívia vai ao farol")'); shot('04-memoria')
     tab=lambda t: click(xp(f'//button[@role="tab"][.="{t}"]'))
@@ -97,12 +97,26 @@ else:
     wait('document.querySelector(".pending img")'); shot('08-anexo'); typ(el('.box textarea'),'o que tem aqui?'); click(el('.send'))
     wait('document.body.innerText.includes("Vi a imagem")&&document.querySelector(".sent img")&&!document.querySelector(".pending")'); time.sleep(.3); shot('08-anexado')
     click(el('.sent button')); wait('document.querySelector(".picture img")'); js('history.back()'); wait('!document.querySelector(".picture")'); print('anexo: ok')
+    # Sem serviço de voz o microfone explica o que falta; com ele, grava, vira texto e a resposta sai falada.
+    click(el('[aria-label="Gravar áudio"]')); wait('document.querySelector(".composer .note")?.innerText.includes("serviço de voz")'); btn('Agora não')
+    assert not js('return document.querySelector(".listen")'), 'ouvir sem voz cadastrada'
+    js('const c=window.__TAURI_INTERNALS__.invoke;c("lumna",{cmd:"provider_save",args:{provider:{id:"",name:"Voz de teste",kind:"openai",base_url:"http://127.0.0.1:8099"},key:"k"}}).then(()=>location.reload())'); time.sleep(1.5); wait('document.querySelector(".hers")')
+    click(el('[aria-label="Central"]')); btn('Configurações'); click(xp('//button[.//b="Voz"]')); wait('document.querySelector(".page-body select option:nth-child(2)")')
+    click(xp('//option[.="Voz de teste"]'))
+    for n,v in (('Modelo que fala','fala-1'),('Voz','ana'),('Modelo que ouve','ouve-1')): typ(xp(f'//span[text()="{n}"]/following-sibling::input'),v)
+    btn('Salvar voz'); wait('document.querySelector(".page-body .form-ok")'); shot('09-voz')
+    btn('Ouvir a voz salva'); wait('![...document.querySelectorAll("button")].find(b=>b.innerText.includes("Ouvir a voz")).disabled'); assert not js('return document.querySelector(".page-body .form-error")?.innerText'), 'a voz de teste falhou'
+    print('microfone do sistema:',rq('POST',S+'/execute/async',{'script':'const f=arguments[0];if(!navigator.mediaDevices)return f("sem mediaDevices");navigator.mediaDevices.getUserMedia({audio:true}).then(()=>f("abriu"),e=>f(e.name))','args':[]}))
+    js('const c=new AudioContext(),o=c.createOscillator(),d=c.createMediaStreamDestination();o.connect(d);o.start();c.resume();navigator.mediaDevices.getUserMedia=async()=>d.stream'); click(el('[aria-label="Central"]')); click(el('.resume')); wait('document.querySelector(".hers")')
+    click(el('[aria-label="Gravar áudio"]')); wait('document.querySelector(".recording")?.innerText.includes("0:01")'); shot('09-gravando'); click(el('[aria-label="Enviar áudio"]'))
+    wait('document.body.innerText.includes("Ouvi direitinho")'); assert 'tá me ouvindo?' in js('return document.body.innerText'), js('return [...document.querySelectorAll(".mine")].pop().innerText')
+    wait('document.querySelector("[aria-label=\\"Parar de falar\\"]")?.innerText.includes("Falando")'); shot('09-falando'); wait('!document.querySelector("[aria-label=\\"Parar de falar\\"]")'); print('áudio: ok')
     typ(el('.box textarea'),'faz devagar'); click(el('.send')); wait('document.querySelector(".work .working")'); shot('09-trabalhando')
     js('document.querySelector(".work .working button").click()'); wait('document.body.innerText.includes("Continuar de onde parou")'); print('parar: ok')
     typ(el('.box textarea'),'faz um app contador'); click(el('.send')); wait('document.querySelector(".run-card")'); shot('12-bolha')
     click(el('.run-card')); wait('document.querySelector(".preview iframe")'); click(el('[aria-label="Fechar prévia"]')); wait('!document.querySelector(".preview")'); print('abrir pela bolha: ok')
     def use(want,tap):
-        js('document.querySelector(".run button").click()'); wait('document.querySelector(".preview iframe")')
+        js('[...document.querySelectorAll(".run-card")].pop().click()'); wait('document.querySelector(".preview iframe")')
         rq('POST',S+'/frame',{'id':{'element-6066-11e4-a52e-4f735466cecf':el('.preview iframe')}})
         wait(f'document.getElementById("b")?.textContent=="{want}"')
         if tap: click(el('#b'))
@@ -113,17 +127,20 @@ else:
     click(el('[aria-label="Fechar prévia"]')); wait('!document.querySelector(".preview")'); print('prévia: ok')
     # Conversa solta: entrega o zip no fim.
     arrasta(0); wait('document.querySelector(".hello")&&document.querySelector(".app").dataset.area=="chat"')
+    # O aviso diz onde a conversa ficou, e Voltar leva até ela.
+    wait('document.querySelector(".moved")?.innerText.includes("em Projetos")'); shot('13-aviso'); btn('Voltar'); wait('document.querySelector(".app").dataset.area=="projetos"&&document.querySelector(".run-card")&&!document.querySelector(".moved")'); print('aviso de troca: ok')
+    arrasta(0); wait('document.querySelector(".app").dataset.area=="chat"')
     typ(el('.box textarea'),'faz um app contador'); click(el('.send')); wait('document.querySelector(".delivery")?.innerText.includes("2 arquivos")'); shot('14-entrega')
-    assert not js('return document.querySelector(".run")'), 'executar é da área Projetos'; print('conversa solta: ok')
+    print('conversa solta: ok')
     # O Chat manda o pedido para o Code, que trabalha, faz commit e mostra a diferença.
     typ(el('.box textarea'),'manda isso pro code'); click(el('.send')); wait('[...document.querySelectorAll(".results button")].some(b=>b.innerText.includes("Ver no Code"))'); btn('Ver no Code')
     wait('document.querySelector(".code")&&document.querySelector(".title strong")?.innerText=="O Farol"'); print('chat manda pro code: ok')
-    wait('[...document.querySelectorAll(".results button")].filter(b=>b.innerText.includes("Ver diferenças")).length'); js('[...document.querySelectorAll(".results button")].filter(b=>b.innerText.includes("Ver diferenças")).pop().click()')
+    wait('[...document.querySelectorAll(".results button")].filter(b=>b.innerText.includes("Ver o que mudou")).length'); js('[...document.querySelectorAll(".results button")].filter(b=>b.innerText.includes("Ver o que mudou")).pop().click()')
     wait('document.querySelector(".diff .code-lines [data-o=\'+\']")'); time.sleep(.4); shot('15-code'); print('code com commit: ok')
-    assert js('return !!document.querySelector(".run-card[aria-label=\'Rodar projeto\']")&&!document.querySelector(".run")'), 'no Code quem roda é o cartão dela'
+    assert js('return !!document.querySelector(".run-card[aria-label=\'Rodar projeto\']")'), 'no Code quem roda é o cartão dela'
     click(el('[aria-label="Central"]')); wait('document.querySelector(".cards")'); time.sleep(.3); shot('16-central')
     btn('Biblioteca'); wait('document.querySelectorAll(".shelf li").length>=3'); time.sleep(.5); shot('17-biblioteca'); click(el('[aria-label="Voltar"]'))
-    btn('Projetos'); wait('document.querySelector(".tile")'); time.sleep(.4); shot('18-projetos'); click(el('[aria-label="Opções de projetos"]')); btn('Vincular workspace'); wait('document.querySelector(".sheet .dim")'); time.sleep(.3); shot('19-vincular'); click(el('.sheet header button'))
+    btn('Projetos'); wait('document.querySelector(".tile")'); time.sleep(.4); shot('18-projetos'); click(el('[aria-label="Opções de projetos"]')); btn('Usar uma pasta que já existe'); wait('document.querySelector(".sheet .dim")'); time.sleep(.3); shot('19-vincular'); click(el('.sheet header button'))
     click(el('[aria-label="Central"]')); btn('Personalização'); wait('document.querySelector(".swatches")'); shot('20-visual')
     click(el('[aria-label="Menta"]')); btn('Dunas'); wait('getComputedStyle(document.documentElement).getPropertyValue("--accent")=="#62d6b0"'); shot('21-menta'); btn('Claro'); time.sleep(.5); shot('22-claro'); btn('Escuro')
     btn('Transparentes'); fundo='getComputedStyle(document.querySelector(".sample .buttons button")).backgroundColor'; wait(fundo+'=="rgba(0, 0, 0, 0)"')

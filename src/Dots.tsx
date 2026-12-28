@@ -7,6 +7,7 @@ export const AREAS: { key: Area; name: string; icon: typeof Code }[] = [
   { key: "projetos", name: "Projetos", icon: Folder },
   { key: "code", name: "Code", icon: Code },
 ];
+export const WHERE: Record<Area, string> = { chat: "no Chat", projetos: "em Projetos", code: "no Code" };
 /** Medidas do ponto, da barra do atual e do espaço entre eles; as duas primeiras são as do CSS. */
 const DOT = 9, BAR = 24, GAP = 10;
 /** Centro de cada um quando estão juntos: espaço igual entre os três e o grupo todo no meio da tela. */

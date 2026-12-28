@@ -3,6 +3,7 @@
 
 mod claude;
 mod openai;
+pub(crate) use openai::error_text;
 
 use crate::media::Media;
 use crate::model::*;
@@ -99,7 +100,7 @@ pub fn chars_of(system: &str, messages: &[Msg]) -> usize {
             .sum::<usize>()
 }
 
-fn status_hint(status: u16) -> &'static str {
+pub(crate) fn status_hint(status: u16) -> &'static str {
     match status {
         400 | 422 => "O provedor não aceitou o pedido",
         401 | 403 => "Chave recusada ou sem permissão. Confira a chave nas configurações",

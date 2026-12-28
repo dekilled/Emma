@@ -18,6 +18,7 @@ pub mod preview;
 pub mod provider;
 pub mod secrets;
 pub mod tools;
+pub mod voice;
 
 pub use engine::{Engine, Event, EventSink};
 pub use secrets::{MemorySecrets, SecretStore};

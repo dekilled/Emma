@@ -6,9 +6,10 @@ Agente pessoal que roda dentro do app, no Android, no Windows e no Linux. Só o 
 
 - Três áreas, trocadas pelos pontinhos acima da mensagem (segurar, arrastar e soltar, ou tocar e escolher). A área muda a entrega, nunca o que a Emma pode fazer:
   - **Chat**: conversa solta, fora de qualquer workspace, com um agente só. Entrega um zip. Analisa workspaces sem mexer neles, manda pedidos para o Code e vira workspace quando você pede.
-  - **Projetos**: a Emma divide o pedido entre o mínimo de agentes, aceita ordem nova no meio, pausa e retoma. O resultado roda em "Executar projeto".
+  - **Projetos**: a Emma divide o pedido entre o mínimo de agentes, aceita ordem nova no meio, pausa e retoma. O app pronto chega como um cartão dela, "Abrir o app".
   - **Code**: abre quantos agentes julgar necessários, e pedidos novos entram em fila, um de cada vez. Cada trabalho termina em um commit no git do projeto, com as diferenças na tela. O git é embutido, não precisa estar instalado.
 - Central, Projetos, Biblioteca, Configurações e Personalização (cor, estilo e cor dos botões, papel de parede, tema, fonte, tamanhos).
+- Voz: gravar áudio no botão do microfone e ouvir a Emma. Funciona sozinha com Venice, Gemini ou OpenAI cadastrados, e em Configurações, Voz, dá para trocar serviço, modelo e voz. O áudio vira texto no serviço escolhido e não fica guardado.
 - Anexos pelo + da mensagem ou colando: a Emma vê imagens e PDFs, lê textos e pode levar o arquivo para dentro do app. Ficam na pasta Anexos do projeto, fora dos commits e do zip de entrega. Máximo de 20 MB cada.
 - Memória em três alcances: a geral vale em todas as conversas; a do workspace aparece fora dele só em resumo; a do Code fica no Code, que mostra fora só o que está pronto, o que falta e onde parou. Um workspace pode ser fechado: a memória dele só abre fora dali quando você cita o nome dele, e a conversa que leu também se fecha.
 - Chat com streaming, usando Anthropic ou qualquer serviço compatível com OpenAI.
@@ -26,6 +27,8 @@ Agente pessoal que roda dentro do app, no Android, no Windows e no Linux. Só o 
 ### Quando a IA diz que fez e não fez
 
 O app confere cada resposta contra o registro das ferramentas. Se ela diz que gravou e nada foi gravado, o texto é descartado e ela precisa fazer ou se corrigir. Se insistir, aparece um aviso. Se gravar arquivos sem atualizar a memória, o app cobra a atualização. Arquivos marcados com o alfinete acompanham toda tarefa e, se forem grandes demais, precisam ser lidos antes de qualquer escrita.
+
+Ao trocar de área pelos pontinhos, um aviso diz onde a conversa ficou e tem um botão Voltar.
 
 A conferência de frases é por palavras em português e pode errar para os dois lados. O registro de ações embaixo de cada resposta vem do app, não do modelo.
 
@@ -54,6 +57,7 @@ A chave vai para o cofre do sistema. O app não copia o arquivo, e esconde do mo
 
 ## Limites conhecidos
 
+- O gasto com voz não entra na soma nem no limite do app, só na conta do serviço.
 - Imagem só funciona com modelo que enxerga. PDF funciona com Anthropic e com a API da OpenAI; nos outros serviços compatíveis, a Emma avisa que não abre.
 - Plug-ins e conectores ainda não existem. A Central mostra os dois desligados.
 - A mensagem que cita o nome de um workspace fechado já conta como pedido para abrir. Os arquivos dele continuam aparecendo na Biblioteca.

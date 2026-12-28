@@ -1,10 +1,11 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile } from "@tauri-apps/plugin-fs";
-import { Brain, FileDown, FileUp, Folder, Gauge, HardDrive, KeyRound, Plus, Sparkles, Trash2 } from "lucide-react";
+import { AudioLines, Brain, FileDown, FileUp, Folder, Gauge, HardDrive, KeyRound, Play, Plus, Sparkles, Trash2 } from "lucide-react";
 import { FormEvent, useEffect, useState } from "react";
 import { Boot, call, filesHidden, isAndroid, MemoryItem, Model, Profile, Project, Provider } from "./api";
 import { pickedName, ShowFolder, toB64 } from "./Files";
 import { Field, Sheet } from "./ui";
+import { say, wake } from "./voice";
 
 type Ask = (a: { text: string; yes: string; run: () => void }) => void;
 
@@ -69,9 +70,10 @@ export function ImportProvider({ reload }: { reload: () => Promise<void> }) {
   );
 }
 
-export type Section = "models" | "emma" | "memory" | "limits" | "storage";
+export type Section = "models" | "voice" | "emma" | "memory" | "limits" | "storage";
 export const SECTIONS: { key: Section; name: string; hint: string; icon: typeof Plus }[] = [
   { key: "models", name: "Modelos e chaves", hint: "Provedores, preços e importação", icon: KeyRound },
+  { key: "voice", name: "Voz", hint: "Mandar áudio e ouvir a Emma", icon: AudioLines },
   { key: "emma", name: "Instruções da Emma", hint: "Personalidade, modelo e esforço de cada perfil", icon: Sparkles },
   { key: "memory", name: "Memória geral", hint: "O que a Emma lembra em todas as conversas", icon: Brain },
   { key: "limits", name: "Limites", hint: "Gasto por trabalho e tempo de espera", icon: Gauge },
@@ -102,6 +104,7 @@ export function Settings({ boot, section, onSection, reload, onAsk }: { boot: Bo
         {boot.profiles.map((p) => <ProfileCard key={p.id} p={p} boot={boot} reload={reload} />)}
       </>
     );
+  if (section === "voice") return <VoiceForm boot={boot} reload={reload} />;
   if (section === "memory") return <General />;
   if (section === "limits") return <Limits boot={boot} reload={reload} />;
   if (section === "storage")
@@ -132,7 +135,7 @@ function General() {
   const run = (f: Promise<unknown>) => f.then(load).catch((e) => setError(String(e)));
   return (
     <>
-      <p className="dim">Vale em todas as conversas, inclusive novas. A Emma guarda o que você conta para ela, menos no Code e nos workspaces de memória fechada.</p>
+      <p className="dim">Vale em todas as conversas, inclusive novas. A Emma guarda o que você conta para ela, menos no Code e nos projetos de memória fechada.</p>
       <form className="inline" onSubmit={(e) => { e.preventDefault(); if (text.trim()) { run(call("memory_item_save", { item: { id: "", project_id: "geral", text: text.trim(), done: false } })); setText(""); } }}>
         <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Algo para ela lembrar sempre" aria-label="Nova lembrança" />
         <button className="icon" aria-label="Guardar lembrança"><Plus /></button>
@@ -143,6 +146,37 @@ function General() {
       </ul>
       {items && !items.length && <p className="dim">Nada guardado ainda.</p>}
     </>
+  );
+}
+
+function VoiceForm({ boot, reload }: { boot: Boot; reload: () => Promise<void> }) {
+  const [v, setV] = useState({ provider_id: boot.voice.provider_id, hear: boot.voice.hear, speak: boot.voice.speak, voice: boot.voice.voice });
+  const [testing, setTesting] = useState(false);
+  const { run, note } = useSave(reload);
+  const { using, now, can_speak } = boot.voice;
+  const inp = (k: "hear" | "speak" | "voice", label: string, hint?: string) => (
+    <Field label={label} hint={hint}><input value={v[k]} placeholder={v.provider_id === boot.voice.provider_id && !boot.voice[k] ? now[k] : ""} onChange={(e) => setV({ ...v, [k]: e.target.value })} /></Field>
+  );
+  return (
+    <form className="stack" onSubmit={(e) => { e.preventDefault(); run(() => call("voice_save", v)); }}>
+      <p className="dim">{using ? `Usando ${using.name}. ` : "Cadastre Venice, Gemini ou OpenAI em Modelos e chaves, e a voz começa a funcionar sozinha. "}O áudio que você grava vai para esse serviço virar texto e não fica guardado no aparelho. O gasto com voz aparece só na conta do serviço, não na soma do app.</p>
+      <Field label="Serviço de voz">
+        <select value={v.provider_id} onChange={(e) => setV({ ...v, provider_id: e.target.value, hear: "", speak: "", voice: "" })}>
+          <option value="">Escolher sozinho</option>
+          {boot.providers.filter((p) => p.kind === "openai").map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+      </Field>
+      <div className="grid">
+        {inp("speak", "Modelo que fala", "Vazio usa o padrão do serviço")}
+        {inp("voice", "Voz")}
+        {inp("hear", "Modelo que ouve", "Vazio usa o padrão do serviço")}
+      </div>
+      {note}
+      <div className="buttons">
+        <button type="button" disabled={!can_speak || testing} onClick={() => { wake(); setTesting(true); run(() => say("teste", "Oi! Eu sou a Emma. É assim que eu falo com você.")).finally(() => setTesting(false)); }}><Play /> Ouvir a voz salva</button>
+        <button className="primary">Salvar voz</button>
+      </div>
+    </form>
   );
 }
 
@@ -315,7 +349,7 @@ export function ProjectForm({ project, onSaved, onClose, onDelete }: { project?:
       <form className="stack" onSubmit={submit}>
         <Field label="Nome"><input autoFocus value={name} onChange={(e) => setName(e.target.value)} /></Field>
         <Field label="Instruções" hint="Entram em todas as conversas deste projeto."><textarea rows={7} value={instructions} onChange={(e) => setInstructions(e.target.value)} /></Field>
-        <label className="tick"><input type="checkbox" checked={closed} onChange={(e) => setClosed(e.target.checked)} /> As memórias deste workspace não saem daqui</label>
+        <label className="tick"><input type="checkbox" checked={closed} onChange={(e) => setClosed(e.target.checked)} /> As memórias deste projeto não saem daqui</label>
         {project && <p className="dim path">{project.folder}</p>}
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="buttons">
@@ -336,7 +370,7 @@ export function LinkWorkspace({ onSaved, onClose }: { onSaved: (p: Project) => P
   const link = (path: string) =>
     call<Project>("project_create", { name: pickedName(path), folder: path }).then(onSaved).catch((e) => setError(String(e)));
   return (
-    <Sheet title="Vincular workspace" onClose={onClose}>
+    <Sheet title="Usar uma pasta que já existe" onClose={onClose}>
       <div className="stack">
         <p className="dim">A pasta vira um projeto no lugar onde está, e a Emma passa a trabalhar nela. Se já foi projeto do Lumna, volta com memória e conversas.</p>
         <ul className="plain tiles">

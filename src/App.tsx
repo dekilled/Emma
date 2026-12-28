@@ -1,8 +1,8 @@
-import { EllipsisVertical, FolderOpen, FolderPlus, History, LayoutGrid, Link2, MessageSquarePlus, PanelRight, Play, Trash2, X } from "lucide-react";
+import { EllipsisVertical, FolderOpen, FolderPlus, History, LayoutGrid, Link2, MessageSquarePlus, PanelRight, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Action, Boot, call, Conversation, filesHidden, ConversationData, keepAlive, onEvent, useDocuments, Project, ProjectData, Task, usd } from "./api";
-import Chat, { siteOf } from "./Chat";
-import Dots, { Area } from "./Dots";
+import { Action, Boot, call, Conversation, filesHidden, ConversationData, keepAlive, onEvent, useDocuments, Project, ProjectData, Task } from "./api";
+import Chat from "./Chat";
+import Dots, { Area, WHERE } from "./Dots";
 import Files, { OpenFile, toB64 } from "./Files";
 import Git from "./Git";
 import { loadLook, LookPage, Wallpaper } from "./look";
@@ -36,6 +36,7 @@ export default function App() {
   const [preview, setPreview] = useState<Opened>();
   const [reading, setReading] = useState<Opened>();
   const [error, setError] = useState("");
+  const [left, setLeft] = useState<Area>();
   const ids = useRef<{ project?: string; conv?: string }>({});
   ids.current = { project: project?.id, conv: conv?.id };
 
@@ -167,6 +168,13 @@ export default function App() {
     return () => void off.then((f) => f());
   }, [loadBoot, loadChat, loadProject, fail]);
 
+  // Quem arrastou sem querer precisa saber que a conversa não sumiu.
+  useEffect(() => {
+    if (!left) return;
+    const t = setTimeout(() => setLeft(undefined), 12_000);
+    return () => clearTimeout(t);
+  }, [left]);
+
   const works = Object.values(running);
   const busy = works.length;
   const working = useMemo(() => new Set(Object.values(running).map((t) => t.project_id)), [running]);
@@ -178,17 +186,19 @@ export default function App() {
       if (!boot) return;
       setView(null);
       if (a === area && !page && a !== "chat") return setPage("list");
+      setLeft(kindOf(a) !== kindOf(area) && chat?.messages.length ? area : undefined);
       setArea(a);
       setPage(null);
       setTab("chat");
       localStorage.setItem("area", a);
       if (!project || project.kind !== kindOf(a)) openProject(last(boot, a)).catch(fail);
     },
-    [boot, area, page, project, openProject, last, fail],
+    [boot, area, page, project, chat, openProject, last, fail],
   );
   /** Abre um projeto ou uma conversa solta, na área certa. */
   const enter = useCallback(
     (p: Project) => {
+      setLeft(undefined);
       const a: Area = p.kind === "chat" ? "chat" : area === "code" ? "code" : "projetos";
       setArea(a);
       localStorage.setItem("area", a);
@@ -208,6 +218,7 @@ export default function App() {
   const fresh = () => (area === "chat" ? openProject(undefined) : newConv().then(() => {})).catch(fail);
 
   async function send(text: string, profile_id: string, files: File[] = [], to = project) {
+    setLeft(undefined);
     let p = to, c = to && to.id === project?.id ? conv : undefined;
     if (!p) {
       const made = await call<{ project: Project; conversation: Conversation }>("chat_create", { title: text || files[0].name });
@@ -271,8 +282,6 @@ export default function App() {
     await openProject(p);
   }
 
-  const site = data && siteOf(data.files.map((f) => f.path));
-
   if (!boot) return <div className="splash">{error || "Abrindo o Lumna"}</div>;
 
   const reload = () => loadBoot().then(() => {});
@@ -293,13 +302,10 @@ export default function App() {
   const talk = (
     <Chat key={`${area === "code"}:${conv?.id ?? "new"}`} boot={boot} conv={conv} data={chat} live={live} onSend={send}
       onResume={(t, x) => call("task_resume", { id: t.id, extra_usd: x }).catch(fail)} onStop={(t) => call("task_stop", { id: t.id }).catch(fail)}
-      onSettings={() => settings("models")} area={area} project={project} info={data} nav={nav} onError={fail} reload={reload}
+      onSettings={settings} area={area} project={project} info={data} nav={nav} onError={fail} reload={reload}
       onCode={(w) => toCode(w).catch(fail)}
       onCommit={(id) => { if (area !== "code") { setArea("code"); localStorage.setItem("area", "code"); } setCommit(id); setTab("diff"); }}
-      onOpen={(p) => project && show(project, p)}
-      bar={project && site && area === "projetos" && (
-        <div className="run"><button className="primary" onClick={() => setPreview({ project, path: site })}><Play /> Executar projeto</button></div>
-      )} />
+      onOpen={(p) => project && show(project, p)} />
   );
 
   return (
@@ -349,7 +355,6 @@ export default function App() {
             )}
           </>
         )}
-        <footer className="side-foot">{data ? `${usd(data.spending.month)} neste mês` : ""}</footer>
       </aside>
 
       <main className="main">
@@ -357,6 +362,13 @@ export default function App() {
           <div className="alert" role="alert">
             {error}
             <button className="icon" aria-label="Fechar aviso" onClick={() => setError("")}><X /></button>
+          </div>
+        )}
+        {left && (
+          <div className="moved" role="status">
+            <span>Sua conversa continua <b>{WHERE[left]}</b>.</span>
+            <button className="primary" onClick={() => go(left)}>Voltar</button>
+            <button className="icon" aria-label="Fechar aviso" onClick={() => setLeft(undefined)}><X /></button>
           </div>
         )}
         {shown === "central" && (
@@ -377,7 +389,7 @@ export default function App() {
                 {view === "more" && (
                   <span className="pop">
                     <button onClick={() => { setEditing(undefined); setView("project"); }}><FolderPlus /> Novo projeto</button>
-                    <button onClick={() => setView("link")}><Link2 /> Vincular workspace</button>
+                    <button onClick={() => setView("link")}><Link2 /> Usar uma pasta que já existe</button>
                   </span>
                 )}
               </span>
@@ -408,7 +420,7 @@ export default function App() {
             {area !== "code" ? talk : project && (
               <div className="code" data-tab={tab}>
                 <div className="tabs" role="tablist" aria-label="Code">
-                  {([["chat", "Conversa"], ["files", "Arquivos"], ["diff", "Diferenças"]] as const).map(([k, n]) => <button key={k} role="tab" data-tab={k} aria-selected={tab === k} onClick={() => setTab(k)}>{n}</button>)}
+                  {([["chat", "Conversa"], ["files", "Arquivos"], ["diff", "O que mudou"]] as const).map(([k, n]) => <button key={k} role="tab" data-tab={k} aria-selected={tab === k} onClick={() => setTab(k)}>{n}</button>)}
                 </div>
                 <div className="code-chat">{talk}</div>
                 <div className="code-side">

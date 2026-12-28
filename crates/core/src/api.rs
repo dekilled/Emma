@@ -3,7 +3,7 @@
 use crate::db::new_id;
 use crate::engine::Start;
 use crate::model::*;
-use crate::{err, files, git, keys, library, media, memory, mirror, preview, Engine, Error, Result};
+use crate::{err, files, git, keys, library, media, memory, mirror, preview, voice, Engine, Error, Result};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -30,6 +30,7 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
             json!({
                 "projects": db.projects()?, "activity": db.activity()?.into_iter().collect::<std::collections::HashMap<_, _>>(), "providers": providers, "models": db.models()?, "profiles": db.profiles()?,
                 "task_limit_usd": db.task_limit(), "idle_secs": db.idle_secs(),
+                "voice": voice::state(e)?,
                 "vault": {"persistent": e.secrets.persistent(), "text": e.secrets.describe()},
             })
         }
@@ -226,6 +227,18 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
                 return err("O Lumna ainda não mostra PDF na tela. A Emma consegue ler.");
             }
             json!(format!("data:{};base64,{}", m.mime, m.base64))
+        }
+        "hear" => {
+            let wav = base64::engine::general_purpose::STANDARD.decode(s(a, "base64")?).map_err(|_| Error("Áudio inválido.".into()))?;
+            json!(e.rt.block_on(voice::pick(e)?.hear(wav))?)
+        }
+        "speak" => {
+            let (mime, audio) = e.rt.block_on(voice::pick(e)?.speak(s(a, "text")?))?;
+            json!({"mime": mime, "base64": base64::engine::general_purpose::STANDARD.encode(audio)})
+        }
+        "voice_save" => {
+            voice::save(e, a)?;
+            Value::Null
         }
         "file_base" => {
             db.set_base_file(s(a, "project_id")?, s(a, "path")?, a["on"].as_bool().unwrap_or(false))?;

@@ -56,7 +56,7 @@ pub struct Engine {
     queue: Mutex<()>,
     /// App web aberto na prévia.
     pub site: Mutex<Option<crate::preview::Site>>,
-    rt: tokio::runtime::Handle,
+    pub(crate) rt: tokio::runtime::Handle,
 }
 
 enum End {
@@ -407,7 +407,7 @@ impl Engine {
             let p = self.promote(&task.project_id, get("name")?, get("instructions")?)?;
             self.speak(&task.id, shown, say)?;
             self.sink.emit(Event::Project { project: p.clone() });
-            (p.name, "A conversa virou workspace".into())
+            (p.name, "A conversa virou projeto".into())
         } else if call.name == "send_to_code" {
             let p = tools::workspace(&self.db, get("workspace")?)?;
             let prompt = get("prompt")?;

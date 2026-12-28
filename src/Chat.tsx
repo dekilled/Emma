@@ -1,16 +1,17 @@
-import { ArrowUp, BookOpen, FileText, Plus, X, Check, Code, Download, GitCommitHorizontal, Play, Square, TriangleAlert } from "lucide-react";
+import { ArrowUp, BookOpen, Mic, Volume2, FileText, Plus, X, Check, Code, Download, GitCommitHorizontal, Play, Square, Trash2, TriangleAlert } from "lucide-react";
 import { Fragment, memo, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Action, Boot, call, Conversation, ConversationData, filesHidden, isAndroid, Project, ProjectData, Task, usd } from "./api";
 import type { Live } from "./App";
-import { ImportProvider } from "./Settings";
-import type { Area } from "./Dots";
+import { ImportProvider, type Section } from "./Settings";
+import { hear, hush, MAX_SECS, record, Recording, say, useSaid, wake } from "./voice";
+import { type Area, WHERE } from "./Dots";
 import { isImage, Picture, saveZip, ShowFolder, size } from "./Files";
 
 const TOOLS: Record<string, string> = {
   write_file: "Gravou", copy_file: "Copiou", edit_file: "Editou", read_file: "Leu", list_files: "Olhou a pasta",
-  start_work: "Abriu o trabalho", adjust_work: "Passou o recado para", pause_work: "Pausou", resume_work: "Retomou", update_memory: "Atualizou", save_records: "Gravou", read_records: "Consultou fichas", commit: "Fez o commit", search_memory: "Procurou na memória", remember: "Atualizou", look_workspace: "Analisou", send_to_code: "Mandou para o Code de", make_workspace: "Criou o workspace",
+  start_work: "Abriu o trabalho", adjust_work: "Passou o recado para", pause_work: "Pausou", resume_work: "Retomou", update_memory: "Atualizou", save_records: "Gravou", read_records: "Consultou fichas", commit: "Fez o commit", search_memory: "Procurou na memória", remember: "Atualizou", look_workspace: "Analisou", send_to_code: "Mandou para o Code de", make_workspace: "Criou o projeto",
 };
 
 const Text = memo(({ text }: { text: string }) => (
@@ -19,7 +20,8 @@ const Text = memo(({ text }: { text: string }) => (
   </Markdown>
 ));
 
-function Receipts({ actions }: { actions: Action[] }) {
+/** O que o app conferiu que ela fez. Fica recolhido, menos com o trabalho andando ou quando algo falhou. */
+function Receipts({ actions, running, cost }: { actions: Action[]; running?: boolean; cost?: number }) {
   if (!actions.length) return null;
   const list = (
     <ul>
@@ -33,9 +35,10 @@ function Receipts({ actions }: { actions: Action[] }) {
   );
   const bad = actions.filter((a) => !a.ok).length;
   return (
-    <details className="receipts" open={actions.length <= 4}>
-      <summary>{actions.length === 1 ? "1 ação registrada" : `${actions.length} ações registradas`}{bad ? `, ${bad} com falha` : ""}</summary>
+    <details className="receipts" open={running || !!bad}>
+      <summary>{actions.length === 1 ? "1 ação conferida" : `${actions.length} ações conferidas`}{bad ? `, ${bad} com falha` : ""}</summary>
       {list}
+      {cost !== undefined && <small>Gasto: {usd(cost)}</small>}
     </details>
   );
 }
@@ -143,9 +146,9 @@ function Results({ actions, files, onOpen, onCommit }: { actions: Action[]; file
   if (!texts.length && !commit) return null;
   return (
     <div className="results">
-      {texts.slice(0, 3).map((p) => <button key={p} onClick={() => onOpen(p)}><BookOpen /> Ler {p.split("/").pop()}</button>)}
+      {texts.slice(0, 3).map((p) => <button key={p} onClick={() => onOpen(p)}><BookOpen /> Ler {p.split("/").pop()!.replace(/\.\w+$/, "")}</button>)}
       {texts.length > 3 && <small>e mais {texts.length - 3} em Arquivos</small>}
-      {commit && <button onClick={() => onCommit(commit.target)}><GitCommitHorizontal /> Ver diferenças</button>}
+      {commit && <button onClick={() => onCommit(commit.target)}><GitCommitHorizontal /> Ver o que mudou</button>}
     </div>
   );
 }
@@ -172,8 +175,8 @@ const DONE: Record<string, string> = { done: "Pronto", failed: "Falhou", stopped
 function Work({ t, actions, live, children, ...on }: { t: Task; actions: Action[]; live?: Live[string]; children?: ReactNode } & Foot) {
   return (
     <section className="work" data-status={t.status} aria-label={`Trabalho: ${t.request.split("\n")[0]}`}>
-      <header><strong>{t.request.split("\n")[0]}</strong>{DONE[t.status] && <small>{DONE[t.status]}, {usd(t.cost_usd)}</small>}</header>
-      <Receipts actions={actions} />
+      <header><strong>{t.request.split("\n")[0]}</strong>{DONE[t.status] && <small>{DONE[t.status]}{t.status === "paused_budget" && `, ${usd(t.cost_usd)}`}</small>}</header>
+      <Receipts actions={actions} running={t.status === "running"} cost={DONE[t.status] ? t.cost_usd : undefined} />
       <TaskFoot t={t} live={live} {...on} />
       {children}
     </section>
@@ -183,8 +186,8 @@ function Work({ t, actions, live, children, ...on }: { t: Task; actions: Action[
 type Props = {
   boot: Boot; conv?: Conversation; data?: ConversationData; live: Live;
   onSend: (text: string, profile: string, files: File[]) => Promise<void>;
-  onResume: (t: Task, extra: number) => void; onStop: (t: Task) => void; onSettings: () => void;
-  area: Area; project?: Project; info?: ProjectData; nav: ReactNode; bar?: ReactNode; onCommit: (id: string) => void; onCode: (workspace: string) => void; onError: (e: unknown) => void;
+  onResume: (t: Task, extra: number) => void; onStop: (t: Task) => void; onSettings: (s: Section) => void;
+  area: Area; project?: Project; info?: ProjectData; nav: ReactNode; onCommit: (id: string) => void; onCode: (workspace: string) => void; onError: (e: unknown) => void;
   onOpen: (path: string) => void; reload: () => Promise<void>;
 };
 
@@ -193,7 +196,6 @@ const IDEAS: Record<Area, string[]> = {
   projetos: ["Onde paramos?", "Escreve o próximo capítulo", "Faz um app pra mim"],
   code: ["Onde paramos?", "Explica esse código", "Faz um app pra mim"],
 };
-const WHERE: Record<Area, string> = { chat: "no Chat", projetos: "em Projetos", code: "no Code" };
 const hour = (at: string) => new Date(at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 const hello = () => { const h = new Date().getHours(); return h < 5 ? "Ainda de pé?" : h < 12 ? "Bom dia" : h < 18 ? "Boa tarde" : "Boa noite"; };
 
@@ -240,7 +242,44 @@ function Pending({ file, onRemove }: { file: File; onRemove: () => void }) {
   );
 }
 
-export default function Chat({ boot, conv, data, live, onSend, onResume, onStop, onSettings, onOpen, onCommit, onCode, onError, reload, area, project, info, nav, bar }: Props) {
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+/** Gravando: jogar fora, ver o tempo correr e mandar. */
+function Recorder({ onSend, onCancel, onError }: { onSend: (wav: Uint8Array) => void; onCancel: () => void; onError: (e: unknown) => void }) {
+  const [secs, setSecs] = useState(0);
+  const [level, setLevel] = useState(0);
+  const rec = useRef<Recording>(undefined);
+  const on = useRef({ onSend, onError });
+  on.current = { onSend, onError };
+  const send = () => { const r = rec.current; rec.current = undefined; if (r) on.current.onSend(r.stop()); };
+  useEffect(() => {
+    let gone = false;
+    record((l, s) => { setLevel(l); setSecs(s); if (s >= MAX_SECS) send(); })
+      .then((r) => { if (gone) r.cancel(); else rec.current = r; }, (e) => { if (!gone) on.current.onError(e); });
+    return () => { gone = true; rec.current?.cancel(); };
+  }, []);
+  return (
+    <div className="box recording">
+      <button type="button" className="icon attach" aria-label="Jogar o áudio fora" onClick={onCancel}><Trash2 /></button>
+      <span className="grow" role="status"><i style={{ transform: `scale(${1 + level})` }} />{secs ? `Gravando ${clock(secs)}` : "Abrindo o microfone"}</span>
+      <button type="button" className="send" aria-label="Enviar áudio" disabled={secs < 0.4} onClick={send}><ArrowUp /></button>
+    </div>
+  );
+}
+
+/** Depois de um áudio, a resposta também vem falada. Fica fora do componente porque a conversa nova o recria. */
+let talking: { after?: string } | undefined;
+
+function Listen({ id, text, onError }: { id: string; text: string; onError: (e: unknown) => void }) {
+  const s = useSaid(), mine = s.id === id;
+  return (
+    <button className="listen" aria-label={mine ? "Parar de falar" : "Ouvir"} aria-busy={mine && s.loading} title={mine ? "Parar" : "Ouvir"} onClick={() => (mine ? hush() : say(id, text).catch(onError))}>
+      {mine ? <Square /> : <Volume2 />}{mine && (s.loading ? "Preparando" : "Falando")}
+    </button>
+  );
+}
+
+export default function Chat({ boot, conv, data, live, onSend, onResume, onStop, onSettings, onOpen, onCommit, onCode, onError, reload, area, project, info, nav }: Props) {
   const files = info?.files.map((f) => f.path) ?? [];
   const [profile, setProfile] = useState(conv?.profile_id ?? (boot.profiles.find((p) => area === "code" && p.key === "code") ?? boot.profiles[0])?.id);
   const [text, setText] = useState("");
@@ -248,6 +287,11 @@ export default function Chat({ boot, conv, data, live, onSend, onResume, onStop,
   const [limit, setLimit] = useState(false);
   const [sending, setSending] = useState(false);
   const [attached, setAttached] = useState<File[]>([]);
+  const [recording, setRecording] = useState(false);
+  const [hearing, setHearing] = useState(false);
+  /** Áudio que não virou texto, para tentar de novo sem falar tudo outra vez. */
+  const [lost, setLost] = useState<Uint8Array>();
+  const [mute, setMute] = useState(false);
   const pick = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -262,6 +306,19 @@ export default function Chat({ boot, conv, data, live, onSend, onResume, onStop,
     a.style.height = "auto";
     a.style.height = Math.min(a.scrollHeight, 220) + "px";
   }, [text]);
+
+  useEffect(() => hush, []);
+  useEffect(() => {
+    if (!talking || !data) return;
+    const from = talking.after ? data.messages.findIndex((m) => m.id === talking!.after) : -1;
+    const asked = data.messages.findIndex((m, i) => i > from && m.role === "user");
+    const reply = asked >= 0 && data.messages.find((m, i) => i > asked && m.role === "assistant");
+    const t = reply && data.tasks.find((t) => t.id === reply.task_id);
+    // O aviso de pronto chega antes do texto final, que substitui o que estava ao vivo.
+    if (!reply || !t || t.status === "running" || t.status === "queued" || live[t.id] || (t.status === "done" && !reply.text)) return;
+    talking = undefined;
+    if (t.status === "done" && boot.voice.can_speak) say(reply.id, reply.text).catch(onError);
+  }, [data, live, boot, onError]);
 
   const model = boot.models.find((m) => m.id === boot.profiles.find((p) => p.id === profile)?.model_id);
   const provider = boot.providers.find((p) => p.id === model?.provider_id);
@@ -278,7 +335,37 @@ export default function Chat({ boot, conv, data, live, onSend, onResume, onStop,
     field.current?.focus();
   }
 
+  /** O áudio vira texto e vai como mensagem. */
+  async function spoken(wav: Uint8Array) {
+    setRecording(false);
+    setLost(undefined);
+    setError("");
+    setHearing(true);
+    let t: string;
+    try {
+      t = await hear(wav);
+    } catch (e) {
+      setLost(wav);
+      setError(String(e));
+      return;
+    } finally {
+      setHearing(false);
+    }
+    talking = { after: data?.messages[data.messages.length - 1]?.id };
+    stick.current = true;
+    await onSend(t, profile, []).catch((e) => { talking = undefined; setText(t); setError(String(e)); });
+  }
+  function mic() {
+    setError("");
+    setLost(undefined);
+    if (!boot.voice.can_hear) return setMute(true);
+    hush();
+    wake();
+    setRecording(true);
+  }
+
   async function send() {
+    talking = undefined;
     const t = text.trim();
     if ((!t && !attached.length) || sending) return;
     setSending(true);
@@ -295,6 +382,10 @@ export default function Chat({ boot, conv, data, live, onSend, onResume, onStop,
     }
   }
 
+  const end = (id: string, said: string, at: string) => (
+    <footer className="end">{boot.voice.can_speak && said && <Listen id={id} text={said} onError={onError} />}<time>{hour(at)}</time></footer>
+  );
+
   return (
     <>
       <div className="chat" ref={box} onScroll={(e) => { const b = e.currentTarget; stick.current = b.scrollHeight - b.scrollTop - b.clientHeight < 80; }}>
@@ -309,7 +400,7 @@ export default function Chat({ boot, conv, data, live, onSend, onResume, onStop,
                   <div className="chips">{IDEAS[area].map((i) => <button key={i} onClick={() => { setText(i); field.current?.focus(); }}>{i}</button>)}</div>
                 </>
               ) : (
-                <><p>Falta a chave de API para eu acordar.</p><button className="primary" onClick={onSettings}>Cadastrar chave</button><ImportProvider reload={reload} /></>
+                <><p>Falta a chave de API para eu acordar.</p><button className="primary" onClick={() => onSettings("models")}>Cadastrar chave</button><ImportProvider reload={reload} /></>
               )}
               {filesHidden() && <ShowFolder />}
             </div>
@@ -332,7 +423,7 @@ export default function Chat({ boot, conv, data, live, onSend, onResume, onStop,
               return t && <Fragment key={m.id}><Work t={t} live={l} actions={acts} {...foot}>{!told && results}</Work>{!told && run}</Fragment>;
             }
             // O aviso de pronto: os recibos e o gasto já estão no cartão do trabalho.
-            if (t?.parent_id) return <Fragment key={m.id}><article className="hers bubble"><Text text={m.text} />{results}<time>{hour(m.created_at)}</time></article>{run}</Fragment>;
+            if (t?.parent_id) return <Fragment key={m.id}><article className="hers bubble"><Text text={m.text} />{results}{end(m.id, m.text, m.created_at)}</article>{run}</Fragment>;
             return (
               <article key={m.id} className="hers bubble">
                 <Text text={l?.text ?? m.text} />
@@ -340,30 +431,33 @@ export default function Chat({ boot, conv, data, live, onSend, onResume, onStop,
                 <Receipts actions={acts.filter((a) => !(a.ok && a.tool === "start_work"))} />
                 {acts.filter((a) => a.ok && a.tool === "send_to_code").map((a) => <div key={a.id} className="results"><button onClick={() => onCode(a.target)}><Code /> Ver no Code</button></div>)}
                 {t && <TaskFoot t={t} live={l} {...foot} />}
-                <time>{hour(m.created_at)}</time>
+                {t?.status === "running" ? <time>{hour(m.created_at)}</time> : end(m.id, m.text, m.created_at)}
               </article>
             );
           })}
         </div>
       </div>
-      {bar}
       {nav}
       <form className="composer" onSubmit={(e) => { e.preventDefault(); send(); }}>
         {error && <p className="form-error" role="alert">{error}</p>}
         {!!attached.length && <ul className="pending" aria-label="Anexos">{attached.map((f, i) => <Pending key={`${i}${f.name}${f.size}`} file={f} onRemove={() => setAttached(attached.filter((x) => x !== f))} />)}</ul>}
-        <div className="box">
+        {lost && <div className="note"><p>O áudio continua aqui.</p><button type="button" onClick={() => setLost(undefined)}>Jogar fora</button><button type="button" className="primary" onClick={() => spoken(lost)}>Tentar de novo</button></div>}
+        {mute && <div className="note"><p>Para mandar áudio falta um serviço de voz: Venice, Gemini ou OpenAI.</p><button type="button" onClick={() => setMute(false)}>Agora não</button><button type="button" className="primary" onClick={() => onSettings("voice")}>Escolher a voz</button></div>}
+        {recording ? <Recorder onSend={spoken} onCancel={() => setRecording(false)} onError={(e) => { setRecording(false); setError(String(e)); }} /> : <div className="box">
           <input ref={pick} type="file" multiple hidden aria-label="Arquivos para anexar" onChange={(e) => { add(e.target.files); e.target.value = ""; }} />
           <button type="button" className="icon attach" aria-label="Anexar" title="Anexar imagem ou arquivo" onClick={() => pick.current?.click()}><Plus /></button>
-          <textarea ref={field} rows={1} value={text} placeholder={`Escreva para a Emma ${WHERE[area]}`} aria-label="Mensagem" onChange={(e) => setText(e.target.value)}
+          <textarea ref={field} rows={1} value={text} placeholder={hearing ? "Ouvindo o que você disse" : `Escreva para a Emma ${WHERE[area]}`} aria-label="Mensagem" onChange={(e) => setText(e.target.value)}
             onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); add(e.clipboardData.files); } }}
             onKeyDown={(e) => { if (!isAndroid && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
-          <button className="send" aria-label="Enviar" disabled={(!text.trim() && !attached.length) || sending}><ArrowUp /></button>
-        </div>
-        <button type="button" className="spent" aria-expanded={limit} title="Perfil e limite de gasto" onClick={() => setLimit(!limit)}>
-          Perfil {boot.profiles.find((p) => p.id === profile)?.name}, {model ? model.name.replace(/^claude-/, "") : "sem modelo"}, {usd(spent)} aqui
+          {text.trim() || attached.length || sending ? <button className="send" aria-label="Enviar" disabled={sending}><ArrowUp /></button>
+            : <button type="button" className="send" aria-label="Gravar áudio" title="Gravar áudio" aria-busy={hearing} disabled={hearing} onClick={mic}><Mic /></button>}
+        </div>}
+        <button type="button" className="spent" aria-expanded={limit} title="Perfil, modelo e gasto" onClick={() => setLimit(!limit)}>
+          Perfil {boot.profiles.find((p) => p.id === profile)?.name}
         </button>
         {limit && (
           <div className="options">
+            <p className="dim">{model ? model.name.replace(/^claude-/, "") : "Sem modelo"}, {usd(spent)} nesta conversa{info && `, ${usd(info.spending.month)} neste mês`}</p>
             <div className="chips" role="radiogroup" aria-label="Perfil">
               {boot.profiles.map((p) => <button type="button" key={p.id} role="radio" aria-checked={p.id === profile} onClick={() => setProfile(p.id)}>{p.name}</button>)}
             </div>

@@ -23,12 +23,12 @@ export default function Git({ project, version, pick, onPick, onOpen, onError }:
     return () => { live = false; };
   }, [pick, project.id, onError, version]);
 
-  if (state === undefined) return <p className="dim" role="status">Lendo o git</p>;
+  if (state === undefined) return <p className="dim" role="status">Lendo as versões</p>;
   if (state === null)
     return (
       <div className="stack">
-        <p className="dim">Este projeto ainda não tem git. Ele começa sozinho no seu primeiro pedido aqui no Code, ou agora:</p>
-        <button onClick={() => call("git_start", { project_id: project.id }).then(load, onError)}><GitBranch /> Começar git</button>
+        <p className="dim">Aqui aparece o que mudou em cada versão. Começa sozinho no seu primeiro pedido no Code, ou agora:</p>
+        <button onClick={() => call("git_start", { project_id: project.id }).then(load, onError)}><GitBranch /> Guardar versões</button>
       </div>
     );
   const files = pick !== undefined && (diff ? (
@@ -44,7 +44,7 @@ export default function Git({ project, version, pick, onPick, onOpen, onError }:
           {c.status !== "saiu" && <button className="quiet" onClick={() => onOpen(c.path)}>Abrir e editar</button>}
         </details>
       ))}
-      {!diff.length && <p className="dim">Nenhuma diferença.</p>}
+      {!diff.length && <p className="dim">Nada mudou.</p>}
     </div>
   ) : <p className="dim" role="status">Comparando</p>);
   return (

@@ -22,9 +22,14 @@ export type MemoryItem = { id: string; project_id: string; text: string; done: b
 export type Rec = { id: string; project_id: string; story: string; kind: string; name: string; content: string };
 export type FileInfo = { path: string; size: number };
 
+/** `now` é o que vale de verdade: a escolha da pessoa ou o padrão do serviço. */
+export type Voice = {
+  provider_id: string; hear: string; speak: string; voice: string; using: { id: string; name: string } | null;
+  now: { hear: string; speak: string; voice: string }; can_hear: boolean; can_speak: boolean;
+};
 export type Boot = {
   projects: Project[]; activity: Record<string, string>; providers: Provider[]; models: Model[]; profiles: Profile[];
-  task_limit_usd: number; idle_secs: number; vault: { persistent: boolean; text: string };
+  voice: Voice; task_limit_usd: number; idle_secs: number; vault: { persistent: boolean; text: string };
 };
 export type ProjectData = {
   conversations: Conversation[]; memory: Memory; items: MemoryItem[]; code_memory: Memory; code_items: MemoryItem[]; records: Rec[]; base_files: string[];

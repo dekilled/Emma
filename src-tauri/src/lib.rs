@@ -54,7 +54,22 @@ pub fn run() {
                 }
             });
         })
+        // O microfone só abre no toque em Gravar. No Android o sistema ainda pergunta à pessoa.
+        .on_permission_request(|_, kind| match kind {
+            tauri::webview::PermissionKind::Microphone => tauri::webview::PermissionResponse::Allow,
+            _ => tauri::webview::PermissionResponse::Default,
+        })
         .setup(|app| {
+            // No WebKitGTK a captura de áudio vem desligada.
+            #[cfg(target_os = "linux")]
+            if let Some(w) = app.get_webview_window("main") {
+                w.with_webview(|w| {
+                    use webkit2gtk::{SettingsExt, WebViewExt};
+                    if let Some(s) = w.inner().settings() {
+                        s.set_enable_media_stream(true);
+                    }
+                })?;
+            }
             let data = app.path().app_data_dir()?;
             // No Android a pasta do app é a única sempre liberada; no PC os projetos ficam à vista.
             let projects = if cfg!(mobile) {

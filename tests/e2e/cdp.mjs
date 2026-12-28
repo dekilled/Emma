@@ -119,9 +119,32 @@ try {
     await page.getByText("Vi a imagem").waitFor();
     await page.locator(".sent img").waitFor();
     await shot("anexo");
+    // Voz: o microfone de verdade depende do aparelho, então só relata; a gravação usa um som gerado aqui.
+    if (!endpoint.startsWith("android:")) await page.context().grantPermissions(["microphone"]).catch(() => {});
+    const real = await page.evaluate(() => Promise.race([navigator.mediaDevices.getUserMedia({ audio: true }).then((s) => { s.getTracks().forEach((t) => t.stop()); return "abriu"; }, (e) => e.name), new Promise((r) => setTimeout(() => r("sem resposta"), 8000))]));
+    console.log("microfone do sistema:", real);
+    await page.evaluate(async (base_url) => {
+      const run = (cmd, args) => window.__TAURI_INTERNALS__.invoke("lumna", { cmd, args });
+      const p = await run("provider_save", { provider: { id: "", name: "Voz de teste", kind: "openai", base_url }, key: "k" });
+      await run("voice_save", { provider_id: p.id, hear: "ouve-1", speak: "fala-1", voice: "ana" });
+    }, model);
+    await page.reload();
+    await page.getByText("Vi a imagem").waitFor();
+    await page.evaluate(() => {
+      const c = new AudioContext(), o = c.createOscillator(), d = c.createMediaStreamDestination();
+      o.connect(d); o.start(); c.resume();
+      navigator.mediaDevices.getUserMedia = async () => d.stream;
+    });
+    await page.getByLabel("Gravar áudio").click();
+    await page.getByText("Gravando 0:01").waitFor();
+    await shot("gravando");
+    await page.getByLabel("Enviar áudio").click();
+    await page.getByText("Ouvi direitinho").waitFor();
+    await page.getByText("Falando").waitFor();
+    await page.getByLabel("Parar de falar").click();
     await send("faz um app contador");
     const use = async (want) => {
-      await page.getByRole("button", { name: "Executar projeto", exact: true }).click();
+      await page.getByRole("button", { name: "Abrir o app" }).last().click();
       const f = page.frameLocator(".preview iframe");
       await f.locator("#b", { hasText: want }).click();
       if (!(await f.locator("body").evaluate(() => { try { return !parent.document; } catch { return true; } }))) throw new Error("a prévia alcança o app");
@@ -161,7 +184,7 @@ try {
     // No celular o cartão fica na aba Conversa: conferir antes de abrir as diferenças.
     await page.getByRole("button", { name: "Rodar projeto" }).last().waitFor();
     await shot("rodar");
-    await page.getByRole("button", { name: "Ver diferenças" }).last().click();
+    await page.getByRole("button", { name: "Ver o que mudou" }).last().click();
     await page.locator(".code-lines [data-o='+']").first().waitFor();
     await shot("code");
   }

@@ -1,12 +1,24 @@
 """Provedor simulado no formato da Anthropic, só para os testes de tela."""
-import json, time
+import io, json, math, struct, time, wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 def ev(t, **k): return f"event: {t}\ndata: {json.dumps({'type':t,**k})}\n\n"
 U=dict(input_tokens=900,cache_creation_input_tokens=2000,cache_read_input_tokens=1500,output_tokens=1)
 class H(BaseHTTPRequestHandler):
     def log_message(self,*a): pass
+    def fala(self,raw):
+        # Confere que chegou um WAV de verdade, com som, e devolve o que "foi dito"; na volta, um apito curto.
+        if self.path.endswith('transcriptions'):
+            w=wave.open(io.BytesIO(raw[raw.index(b'RIFF'):])); n=w.readframes(w.getnframes()); v=struct.unpack(f'<{len(n)//2}h',n)
+            alto=max(map(abs,v[:w.getframerate()*30]),default=0); certo=w.getframerate()==16000 and len(v)>4000 and alto>1000
+            tipo,out='application/json',json.dumps({'text':'tá me ouvindo?' if certo else f'áudio ruim: {w.getframerate()} {len(v)} {alto}'}).encode()
+        else:
+            o=io.BytesIO(); w=wave.open(o,'wb'); w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000)
+            w.writeframes(b''.join(struct.pack('<h',int(6000*math.sin(i/9))) for i in range(36000))); w.close(); tipo,out='audio/wav',o.getvalue()
+        self.send_response(200); self.send_header('content-type',tipo); self.send_header('content-length',str(len(out))); self.end_headers(); self.wfile.write(out)
     def do_POST(self):
-        b=json.loads(self.rfile.read(int(self.headers['content-length'])))
+        raw=self.rfile.read(int(self.headers['content-length']))
+        if '/audio/' in self.path: return self.fala(raw)
+        b=json.loads(raw)
         last=json.dumps(b['messages'][-1],ensure_ascii=False)
         self.send_response(200); self.send_header('content-type','text/event-stream'); self.end_headers()
         w=lambda s:(self.wfile.write(s.encode()),self.wfile.flush())
@@ -15,6 +27,7 @@ class H(BaseHTTPRequestHandler):
         front='start_work' in json.dumps(b['tools'])
         ask=last.split('</contexto_do_app>')[-1]
         if 'tool_result' in last: text='Capítulo 1 pronto em `capitulos/01.md`, com a Lívia já na ficha.\n\nO próximo é a chegada ao farol. Bora?'
+        elif 'tá me ouvindo' in ask: text='Ouvi direitinho! Pode falar.'
         elif '"type": "image"' in last: text='Vi a imagem: um quadrado verde.'
         elif 'onde paramos' in last.split('</contexto_do_app>')[-1]:
             ok='Lívia vai ao farol' in last and 'capitulos/01.md' in last

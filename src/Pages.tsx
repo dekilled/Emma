@@ -71,12 +71,12 @@ export function ProjectList({ projects, activity, working, onOpen, onRun, onNew,
   useEffect(() => { call<{ root: string }>("workspaces").then((w) => setRoot(w.root), onError); }, [onError, projects]);
   const apps = useLibrary(onError)?.filter((i) => i.kind === "app") ?? [];
   if (!projects.length)
-    return <div className="empty"><p>Nenhum projeto ainda. Crie um para juntar conversas, fichas, memória e arquivos no mesmo lugar.</p><button className="primary" onClick={onNew}><Plus /> Novo projeto</button><button onClick={onLink}>Vincular workspace</button></div>;
+    return <div className="empty"><p>Nenhum projeto ainda. Crie um aqui, ou peça para a Emma no Chat: “transforma isso em projeto”.</p><button className="primary" onClick={onNew}><Plus /> Novo projeto</button><button onClick={onLink}>Usar uma pasta que já existe</button></div>;
   const shown = projects.filter((p) => p.name.toLowerCase().includes(q.trim().toLowerCase()));
   return (
     <>
       <label className="search"><Search /><input value={q} placeholder="Buscar projeto" aria-label="Buscar projeto" onChange={(e) => setQ(e.target.value)} /></label>
-      <section className="workspace"><h2>Workspace geral</h2><small className="path">{root}</small></section>
+      <section className="workspace"><h2>Pasta dos projetos</h2><small className="path">{root}</small></section>
       <ul className="plain tiles">
         {shown.map((p) => {
           const app = apps.find((i) => i.project_id === p.id);

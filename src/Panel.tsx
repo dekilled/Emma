@@ -82,7 +82,7 @@ function MemoryTab({ project, data, reload, onError, area }: Props) {
   ));
   return (
     <>
-      {project.closed && <p className="dim">Memória fechada: não sai deste workspace.</p>}
+      {project.closed && <p className="dim">Memória fechada: não sai deste projeto.</p>}
       {code && <p className="dim">Memória do Code. Fora daqui a Emma vê só o que está pronto, o que falta e onde parou.</p>}
       <Field label="Onde paramos"><Auto value={memory.where_stopped} onSave={set("where_stopped")} placeholder="A Emma preenche conforme trabalha" /></Field>
       <Field label="Status"><Auto value={memory.status} onSave={set("status")} placeholder="Ainda sem status" /></Field>

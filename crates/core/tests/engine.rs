@@ -1102,3 +1102,73 @@ async fn anexo_no_protocolo_compativel() {
     assert_eq!(last["content"][1]["image_url"]["url"], format!("data:image/png;base64,{png}"));
     assert!(last["content"][2]["text"].as_str().unwrap().contains("que cor é essa?"));
 }
+
+/// Servidor de voz: guarda cada pedido inteiro e responde o que `script` mandar.
+async fn voice_server(script: impl Fn(&str) -> (u16, &'static str, Vec<u8>) + Send + Sync + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let seen: Arc<Mutex<Vec<String>>> = Default::default();
+    let got = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = l.accept().await.unwrap();
+            let (mut buf, mut tmp) = (vec![], [0u8; 65536]);
+            loop {
+                let n = s.read(&mut tmp).await.unwrap();
+                buf.extend_from_slice(&tmp[..n]);
+                let Some(h) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                let head = String::from_utf8_lossy(&buf[..h]).to_lowercase();
+                let len: usize = head.split("content-length: ").nth(1).unwrap().lines().next().unwrap().trim().parse().unwrap();
+                if n == 0 || buf.len() >= h + 4 + len {
+                    break;
+                }
+            }
+            let req = String::from_utf8_lossy(&buf).to_string();
+            let (code, mime, body) = script(&req);
+            got.lock().unwrap().push(req);
+            let head = format!("HTTP/1.1 {code} X\r\ncontent-type: {mime}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n", body.len());
+            s.write_all(head.as_bytes()).await.unwrap();
+            s.write_all(&body).await.unwrap();
+        }
+    });
+    (url, seen)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn voz_ouve_e_fala() {
+    use lumna_core::voice::Voice;
+    // Este serviço não faz WAV: a fala é pedida de novo no formato dele.
+    let (url, seen) = voice_server(|r| match r {
+        r if r.starts_with("POST /audio/transcriptions") => (200, "application/json", "{\"text\": \" oi, Emma \"}".into()),
+        r if r.contains("\"response_format\"") => (400, "application/json", b"{\"error\": \"formato\"}".to_vec()),
+        _ => (200, "audio/mpeg", b"som".to_vec()),
+    })
+    .await;
+    let v = Voice { base_url: url, key: "segredo".into(), hear: "whisper-x".into(), speak: "fala".into(), voice: "ana".into() };
+    assert_eq!(v.hear(b"RIFFsom".to_vec()).await.unwrap(), "oi, Emma");
+    let (mime, som) = v.speak("Oi!").await.unwrap();
+    assert_eq!((mime.as_str(), som.as_slice()), ("audio/mpeg", b"som".as_slice()));
+    assert!(v.speak(" ").await.is_err());
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert!(seen[0].contains("RIFFsom") && seen[0].contains("whisper-x") && seen[0].contains("name=\"language\"") && seen[0].contains("Bearer segredo"));
+    assert!(seen[2].contains("\"voice\":\"ana\"") && !seen[2].contains("response_format"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn voz_escolhe_o_servico_sozinha() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    let voice = || app.call("boot", json!({}))["voice"].clone();
+    assert_eq!(voice()["can_hear"], false);
+    assert!(dispatch(&app.e, "speak", &json!({"text": "oi"})).unwrap_err().0.contains("Falta um serviço de voz"));
+    // Um provedor sem voz conhecida não serve de escolha automática; um sem chave também não.
+    app.call("provider_save", json!({"provider": {"id": "", "name": "Outro", "kind": "openai", "base_url": "https://exemplo.com/v1"}, "key": "k"}));
+    app.call("provider_save", json!({"provider": {"id": "", "name": "Gemini", "kind": "openai", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai"}, "key": ""}));
+    assert_eq!(voice()["can_speak"], false);
+    let p = app.call("provider_save", json!({"provider": {"id": "", "name": "Venice", "kind": "openai", "base_url": "https://api.venice.ai/api/v1"}, "key": "k"}));
+    assert_eq!(voice()["using"]["name"], "Venice");
+    assert_eq!(voice()["now"]["voice"], "pf_dora");
+    app.call("voice_save", json!({"provider_id": p["id"], "voice": "pm_alex"}));
+    assert_eq!((voice()["now"]["voice"].clone(), voice()["now"]["speak"].clone()), (json!("pm_alex"), json!("tts-kokoro")));
+}

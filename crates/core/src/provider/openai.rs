@@ -78,7 +78,7 @@ fn body(req: &Request) -> Value {
     b
 }
 
-fn error_text(raw: &str) -> String {
+pub(crate) fn error_text(raw: &str) -> String {
     let v: Value = serde_json::from_str(raw).unwrap_or_default();
     let e = &v["error"];
     let msg = e["message"].as_str().or(e.as_str()).or(v["message"].as_str());

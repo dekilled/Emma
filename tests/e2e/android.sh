@@ -42,6 +42,8 @@ finish() {
 trap finish EXIT
 mkdir -p telas
 adb install -r "$1"
+# A pergunta do sistema cobriria a tela no meio do roteiro.
+adb shell pm grant $pkg android.permission.RECORD_AUDIO
 adb shell pm grant $pkg android.permission.POST_NOTIFICATIONS || true
 # O mesmo que tocar em "Liberar acesso" e permitir na tela do Android.
 adb shell appops set $pkg MANAGE_EXTERNAL_STORAGE allow
