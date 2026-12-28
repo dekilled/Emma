@@ -133,7 +133,9 @@ try {
     await page.evaluate(() => {
       const c = new AudioContext(), o = c.createOscillator(), d = c.createMediaStreamDestination();
       o.connect(d); o.start(); c.resume();
-      navigator.mediaDevices.getUserMedia = async () => d.stream;
+      window.som = [c, o, d];
+      // No protótipo: o objeto mediaDevices pode ser recriado e perder a troca.
+      MediaDevices.prototype.getUserMedia = async () => d.stream;
     });
     await page.getByLabel("Gravar áudio").click();
     await page.getByText("Gravando 0:01").waitFor();

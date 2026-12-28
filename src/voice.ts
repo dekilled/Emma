@@ -45,7 +45,7 @@ export async function record(onLevel: (level: number, secs: number) => void): Pr
   } catch (e) {
     const name = (e as DOMException).name;
     throw name === "NotAllowedError" ? "O microfone está bloqueado para o Lumna. Libere nas permissões do aparelho e tente de novo."
-      : name === "NotFoundError" ? "Não achei nenhum microfone neste aparelho."
+      : name === "NotFoundError" || name === "OverconstrainedError" ? "Não achei nenhum microfone neste aparelho."
       : `O microfone não abriu: ${(e as Error).message || name}`;
   }
   const from = audio.createMediaStreamSource(mic), tap = audio.createScriptProcessor(4096, 1, 1), parts: Float32Array[] = [];

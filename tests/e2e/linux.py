@@ -107,7 +107,7 @@ else:
     btn('Salvar voz'); wait('document.querySelector(".page-body .form-ok")'); shot('09-voz')
     btn('Ouvir a voz salva'); wait('![...document.querySelectorAll("button")].find(b=>b.innerText.includes("Ouvir a voz")).disabled'); assert not js('return document.querySelector(".page-body .form-error")?.innerText'), 'a voz de teste falhou'
     print('microfone do sistema:',rq('POST',S+'/execute/async',{'script':'const f=arguments[0];if(!navigator.mediaDevices)return f("sem mediaDevices");navigator.mediaDevices.getUserMedia({audio:true}).then(()=>f("abriu"),e=>f(e.name))','args':[]}))
-    js('const c=new AudioContext(),o=c.createOscillator(),d=c.createMediaStreamDestination();o.connect(d);o.start();c.resume();navigator.mediaDevices.getUserMedia=async()=>d.stream'); click(el('[aria-label="Central"]')); click(el('.resume')); wait('document.querySelector(".hers")')
+    js('const c=new AudioContext(),o=c.createOscillator(),d=c.createMediaStreamDestination();o.connect(d);o.start();c.resume();window.som=[c,o,d];MediaDevices.prototype.getUserMedia=async()=>d.stream'); click(el('[aria-label="Central"]')); click(el('.resume')); wait('document.querySelector(".hers")')
     click(el('[aria-label="Gravar áudio"]')); wait('document.querySelector(".recording")?.innerText.includes("0:01")'); shot('09-gravando'); click(el('[aria-label="Enviar áudio"]'))
     wait('document.body.innerText.includes("Ouvi direitinho")'); assert 'tá me ouvindo?' in js('return document.body.innerText'), js('return [...document.querySelectorAll(".mine")].pop().innerText')
     wait('document.querySelector("[aria-label=\\"Parar de falar\\"]")?.innerText.includes("Falando")'); shot('09-falando'); wait('!document.querySelector("[aria-label=\\"Parar de falar\\"]")'); print('áudio: ok')
