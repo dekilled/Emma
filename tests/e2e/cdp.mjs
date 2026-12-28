@@ -75,8 +75,10 @@ try {
     await page.getByText("pode ir falando comigo").waitFor();
     await page.locator(".work .working").waitFor();
     await page.getByText("O próximo é a chegada ao farol").waitFor();
-    await page.getByText("conferido no disco").waitFor();
     await page.locator(".working").waitFor({ state: "detached" });
+    // As ações ficam recolhidas; tocar mostra o que o app conferiu.
+    await page.getByText("ações conferidas").click();
+    await page.getByText("conferido no disco").waitFor();
     await shot("chat");
     await page.getByLabel("Memória e arquivos").click();
     await page.getByRole("tab", { name: "Fichas" }).click();
