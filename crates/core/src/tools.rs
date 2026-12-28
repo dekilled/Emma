@@ -58,7 +58,7 @@ pub fn defs(front: bool, area: &str, closed: bool) -> Vec<ToolDef> {
         });
         all.push(ToolDef {
             name: "make_workspace",
-            description: "Transforma esta conversa em um workspace próprio, com tudo que já tem: arquivos, memória, fichas e a própria conversa. Só quando ele pedir.",
+            description: "Transforma esta conversa em um workspace próprio, com tudo que já tem: arquivos, memória, fichas e a própria conversa. A tela dele muda para lá sozinha. Chame assim que ele pedir ou topar.",
             schema: json!({"type": "object", "properties": {
                 "say": s("O que ele lê agora no chat, em uma a três frases"),
                 "name": s("Nome curto do workspace, tirado da ideia ou escolhido por ele"),

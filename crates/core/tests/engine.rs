@@ -638,6 +638,64 @@ async fn prometer_sem_comecar_nao_passa() {
     app.send_work(&c, "faz o cap 1").await;
 }
 
+/// Modelo que só promete: o app avisa uma vez e depois faz por ela.
+#[tokio::test(flavor = "multi_thread")]
+async fn o_app_comeca_o_que_ela_so_prometeu() {
+    let (url, bodies) = server(|_, body| {
+        if is_front(body) {
+            return claude(if body["messages"].to_string().contains("isso em projeto") { "Vou transformar em projeto agora mesmo!" } else { "Perfeito, vou preparar isso agora!" }, &[]);
+        }
+        claude("Vou criar os arquivos agora.", &[])
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup(&url);
+    let c = app.conversation(&app.call("project_create", json!({"name": "P"})));
+    let front = app.send(&c, "monta a tela de login");
+    app.wait(&c, &front).await;
+    let find = |c: &str, front: &str| app.call("conversation_open", json!({"id": c}))["tasks"].as_array().unwrap().iter().find(|t| t["parent_id"] == front).cloned();
+    let w = find(&c, &front).expect("o app não começou por ela");
+    assert!(w["request"].as_str().unwrap().contains("monta a tela de login") && w["request"].as_str().unwrap().contains("vou preparar isso"));
+    // O trabalho que também só promete não aparece como pronto.
+    let w = app.wait(&c, w["id"].as_str().unwrap()).await;
+    assert_eq!(w["status"], "failed", "{w}");
+    assert!(w["error"].as_str().unwrap().contains("sem gravar nada"));
+    // No Chat, pedir projeto termina em projeto, na área dele.
+    let c = app.call("chat_create", json!({"title": "ideia do farol"}))["conversation"]["id"].as_str().unwrap().to_string();
+    let front = app.send(&c, "transforma isso em projeto");
+    app.wait(&c, &front).await;
+    let p = app.call("boot", json!({}))["projects"].as_array().unwrap().iter().find(|p| p["name"] == "ideia do farol").unwrap().clone();
+    assert_eq!(p["kind"], "projeto");
+    assert!(app.log.0.lock().unwrap().iter().any(|e| matches!(e, Event::Project { .. })), "a tela precisa ir junto");
+    assert!(find(&c, &front).is_none(), "virar projeto não inventa trabalho");
+    assert_eq!(bodies.lock().unwrap().iter().filter(|b| is_front(b)).count(), 4, "um aviso só para cada promessa");
+}
+
+/// Transformar e começar na mesma resposta: o trabalho nasce em Projetos, não como entrega do Chat.
+#[tokio::test(flavor = "multi_thread")]
+async fn vira_projeto_e_ja_comeca() {
+    let (url, _) = server(|_, body| {
+        if !is_front(body) {
+            return claude("Não deu para decidir as cores.", &[]);
+        }
+        if last_user(body).contains("tool_result") {
+            return begin("Primeira tela");
+        }
+        claude("", &[("make_workspace", json!({"say": "Virou projeto! Já vou montar a primeira tela.", "name": "Farol", "instructions": "Um app de marés."}))])
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup(&url);
+    let c = app.call("chat_create", json!({"title": "papo"}))["conversation"]["id"].as_str().unwrap().to_string();
+    let front = app.send(&c, "transforma em projeto e começa");
+    app.wait(&c, &front).await;
+    let d = app.call("conversation_open", json!({"id": c}));
+    let w = d["tasks"].as_array().unwrap().iter().find(|t| t["parent_id"] == front.as_str()).expect("prometeu a tela e não começou");
+    assert_eq!(w["area"], "projetos");
+}
+
 #[tokio::test]
 async fn pasta_do_projeto_e_o_espelho_do_app() {
     let dir = tempfile::tempdir().unwrap();

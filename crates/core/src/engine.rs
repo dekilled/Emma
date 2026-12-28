@@ -302,12 +302,7 @@ impl Engine {
         };
         self.access(&self.db.model(&model_id)?)?;
         self.sync(&project.id)?;
-        // A área é onde o projeto mora: cada um é de Projetos ou do Code.
-        let area = match project.kind.as_str() {
-            "chat" => "chat",
-            "code" => "code",
-            _ => "projetos",
-        };
+        let area = area_of(&project);
         if area == "code" {
             // O ponto de partida entra antes, para a primeira mudança já aparecer como diferença.
             self.git(&project.id, git::ensure)?;
@@ -385,9 +380,14 @@ impl Engine {
             ..parent.clone()
         };
         let _one = self.queue.lock().unwrap();
+        // A conversa pode ter virado projeto nesta mesma resposta: o trabalho já nasce na área nova.
+        let project = self.db.project(&task.project_id)?;
+        let task = Task { area: area_of(&project).into(), ..task };
+        if task.area == "code" {
+            self.git(&project.id, git::ensure)?;
+        }
         let wait = self.must_wait(&task)?;
         let task = Task { status: if wait { "queued" } else { "running" }.into(), ..task };
-        let project = self.db.project(&task.project_id)?;
         self.add(&task, &self.db.profile(&task.profile_id)?, &project, &self.root(&project.id)?)?;
         self.db.add_message(&task.conversation_id, &task.id, "work", "")?;
         self.sink.emit(Event::Task { task: task.clone() });
@@ -395,6 +395,29 @@ impl Engine {
             self.spawn(task.id);
         }
         Ok(wait)
+    }
+
+    /// Ela prometeu e não começou, nem depois do aviso: o app abre o trabalho com o que foi combinado.
+    fn start_promised(self: &Arc<Self>, task: &Task, said: &str) -> Result<()> {
+        let asked = task.request.lines().next().unwrap_or("").trim();
+        let title = if asked.chars().count() > 12 { memory::clip(asked, 60) } else { "Fazer o combinado".into() };
+        let brief = format!("Ele disse: {}\n\nVocê respondeu: {}\n\nFaça agora, por inteiro, o que você disse que ia fazer. Use a conversa para os detalhes.", task.request.trim(), said.trim());
+        let wait = self.start_work(task, &title, &brief)?;
+        let detail = if wait { "Entrou na fila: começa quando o pedido anterior terminar" } else { "Ela prometeu e não começou, então o app começou por ela" };
+        let action = self.db.add_action(&task.id, "start_work", &title, true, detail)?;
+        self.sink.emit(Event::Action { action });
+        Ok(())
+    }
+
+    /// Ele pediu um projeto e ela não fez, nem depois do aviso: o app transforma a conversa por ela.
+    fn make_promised(&self, task: &Task) -> Result<()> {
+        let p = self.db.project(&task.project_id)?;
+        let kind = if task.request.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| w == "code") { "code" } else { "projeto" };
+        let p = self.promote(&p.id, &p.name, &p.instructions, kind)?;
+        let action = self.db.add_action(&task.id, "make_workspace", &p.name, true, "Você pediu e ela não fez, então o app transformou por ela")?;
+        self.sink.emit(Event::Action { action });
+        self.sink.emit(Event::Project { project: p });
+        Ok(())
     }
 
     /// Executa as ferramentas que só existem na conversa. Devolve (alvo, detalhe).
@@ -411,7 +434,7 @@ impl Engine {
         let out = if call.name == "start_work" {
             let (title, brief) = (get("title")?, get("brief")?);
             let works = self.db.actions(&task.id)?.iter().filter(|a| a.ok && a.tool == "start_work").count();
-            let max = if task.area == "chat" { 1 } else { MAX_WORKS };
+            let max = if self.db.project(&task.project_id)?.kind == "chat" { 1 } else { MAX_WORKS };
             if works >= max {
                 return err(format!("Nesta área cada mensagem abre até {max} trabalho(s). Junte o resto em um deles ou use adjust_work."));
             }
@@ -723,6 +746,8 @@ impl Engine {
         // Imagens e PDFs já lidos do disco nesta tarefa, e os que não abriram.
         let (mut open, mut failed) = (HashMap::new(), HashSet::new());
 
+        // Já foi avisada de que prometeu sem começar.
+        let mut promised = false;
         for _ in 0..MAX_TURNS {
             if cancel.is_cancelled() {
                 return Ok(End::Stopped);
@@ -872,7 +897,9 @@ impl Engine {
                         && reply.calls.iter().all(|c| tools::manages(&c.name) || matches!(c.name.as_str(), "update_memory" | "save_records"));
                     self.push(id, &mut msgs, Msg::Results { results })?;
                     // Já respondeu e o trabalho está rodando: a conversa fica livre sem outra volta ao modelo.
-                    if front && spoke {
+                    // Só virou projeto e ficou devendo o trabalho: mais uma volta, para ela começar já.
+                    let owes = !reply.calls.iter().any(|c| tools::manages(&c.name) && c.name != "make_workspace") && gate::plans_work(&task.request, &shown);
+                    if front && spoke && !owes {
                         return self.finish(&shown);
                     }
                 }
@@ -881,24 +908,34 @@ impl Engine {
                     let ok: Vec<_> = acts.iter().filter(|a| a.ok).collect();
                     let last_write = ok.iter().rposition(|a| tools::is_write(&a.tool));
                     let last_mem = ok.iter().rposition(|a| a.tool == "update_memory");
+                    // A cópia deixa a fala dela livre para ser trocada logo abaixo.
+                    let said = if front && !promised { shown.clone() } else { text.clone() };
                     let facts = Facts {
                         request: &task.request,
-                        reply: &text,
+                        reply: &said,
                         wrote_files: last_write.is_some(),
                         changed_anything: ok.iter().any(|a| tools::changes_something(&a.tool)),
                         memory_updated_after_write: last_mem > last_write,
                         front,
-                        work_running: ok.iter().any(|a| tools::manages(&a.tool))
-                            || !self.db.open_works(&task.project_id)?.is_empty(),
+                        loose: self.db.project(&task.project_id)?.kind == "chat",
+                        work_started: ok.iter().any(|a| tools::manages(&a.tool) && a.tool != "make_workspace"),
+                        work_running: !self.db.open_works(&task.project_id)?.is_empty(),
                         past_writes: self.db.has_writes(&task.project_id)?,
                     };
-                    let verdict = gate::check(&facts);
+                    // Avisada, ela pode dizer que não era o caso.
+                    let no = text.trim().trim_end_matches(['.', '!']).eq_ignore_ascii_case("ok");
+                    let verdict = match gate::check(&facts) {
+                        Some(Rule::ProjectNotMade) if no && used_rules.contains(&Rule::ProjectNotMade) => None,
+                        // Avisada, ela ficou muda: a promessa continua de pé.
+                        None if promised && !facts.work_started && text.trim().is_empty() => Some(Rule::PromisedWithoutStarting),
+                        v => v,
+                    };
                     if verdict.is_none() && shown.trim().is_empty() && !std::mem::replace(&mut blank, true) {
                         self.push(id, &mut msgs, Msg::user("[Conferência do app] Sua resposta chegou vazia para ele. Responda agora ao que ele disse, ou chame a ferramenta que o pedido precisa."))?;
                         continue;
                     }
                     // Depois destes avisos, um simples "ok" não entra na conversa.
-                    if (used_rules.contains(&Rule::LongTextInChat) || used_rules.contains(&Rule::PromisedWithoutStarting)) && text.trim_end_matches(['.', '!']).eq_ignore_ascii_case("ok") {
+                    if (used_rules.contains(&Rule::LongTextInChat) || used_rules.contains(&Rule::PromisedWithoutStarting) || used_rules.contains(&Rule::ProjectNotMade)) && no {
                         shown = before.clone();
                         self.db.set_reply(id, &shown)?;
                         self.sink.emit(Event::Replace { task_id: id.into(), text: shown.clone() });
@@ -906,6 +943,7 @@ impl Engine {
                     let raw_msg = Msg::Assistant { text: text.clone(), calls: vec![], raw: reply.raw };
                     let end = match verdict {
                         Some(rule) if used_rules.insert(rule) => {
+                            promised |= matches!(rule, Rule::PromisedWithoutStarting | Rule::ProjectNotMade);
                             if !text.is_empty() {
                                 self.push(id, &mut msgs, raw_msg)?;
                             }
@@ -920,11 +958,42 @@ impl Engine {
                         }
                         Some(Rule::ClaimedWithoutDoing) => {
                             self.push(id, &mut msgs, raw_msg)?;
-                            End::Done((!facts.past_writes).then(|| "A resposta fala em algo feito, mas o app não registrou nenhuma gravação nesta tarefa.".into()))
+                            if front {
+                                End::Done((!facts.past_writes).then(|| "A resposta fala em algo feito, mas o app não registrou nenhuma gravação nesta tarefa.".into()))
+                            } else {
+                                End::Failed("Ela disse que fez, mas nada foi gravado. Toque em Continuar para ela fazer de verdade.".into())
+                            }
+                        }
+                        Some(Rule::ProjectNotMade) => {
+                            if !text.is_empty() {
+                                self.push(id, &mut msgs, raw_msg)?;
+                            }
+                            self.make_promised(&task)?;
+                            if gate::plans_work(&task.request, &shown) && !facts.work_started && !facts.work_running {
+                                self.start_promised(&task, &shown)?;
+                            }
+                            End::Done(None)
                         }
                         Some(Rule::PromisedWithoutStarting) => {
+                            if !text.is_empty() {
+                                self.push(id, &mut msgs, raw_msg)?;
+                            }
+                            // Prometeu duas vezes e não começou: o app começa por ela. Com outro trabalho
+                            // rodando, a promessa pode ser sobre ele, e começar de novo faria em dobro.
+                            if facts.work_running {
+                                End::Done(Some("Ela disse que ia fazer algo mais, mas só o trabalho que já estava rodando continua. Se era outra coisa, peça de novo.".into()))
+                            } else {
+                                self.start_promised(&task, &shown)?;
+                                End::Done(None)
+                            }
+                        }
+                        Some(Rule::StoppedAtPromise) => {
                             self.push(id, &mut msgs, raw_msg)?;
-                            End::Done(Some("Ela disse que ia fazer, mas nenhum trabalho começou. Peça de novo.".into()))
+                            if facts.changed_anything {
+                                End::Done(Some("Ela parou dizendo que ainda ia fazer mais. Confira se ficou completo.".into()))
+                            } else {
+                                End::Failed("Ela disse que ia fazer e parou sem gravar nada. Toque em Continuar para ela fazer de verdade.".into())
+                            }
                         }
                         Some(Rule::MemoryBehind) => {
                             self.push(id, &mut msgs, raw_msg)?;
@@ -977,6 +1046,15 @@ impl Engine {
     /// Só para conferir caminhos vindos da tela.
     pub fn import_file(&self, project_id: &str, path: &str, bytes: &[u8]) -> Result<u64> {
         files::write_bytes(&self.root(project_id)?, path, bytes)
+    }
+}
+
+/// A área é onde o projeto mora: cada um é de Projetos ou do Code.
+fn area_of(p: &Project) -> &'static str {
+    match p.kind.as_str() {
+        "chat" => "chat",
+        "code" => "code",
+        _ => "projetos",
     }
 }
 

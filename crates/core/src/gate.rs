@@ -10,6 +10,10 @@ pub enum Rule {
     MemoryBehind,
     /// Na conversa, prometeu fazer e não começou trabalho nenhum.
     PromisedWithoutStarting,
+    /// No Chat, ele pediu um projeto, ou ela disse que ia transformar, e a conversa continua solta.
+    ProjectNotMade,
+    /// O trabalho terminou dizendo o que ainda vai fazer.
+    StoppedAtPromise,
     /// Mandou no chat um texto longo que parece ser o próprio arquivo pedido.
     LongTextInChat,
 }
@@ -23,19 +27,99 @@ pub struct Facts<'a> {
     pub memory_updated_after_write: bool,
     /// Resposta de conversa, em que o trabalho pesado vai para segundo plano.
     pub front: bool,
+    /// A conversa ainda é solta, da área Chat.
+    pub loose: bool,
+    /// Nesta resposta ela começou, ajustou, pausou ou mandou um trabalho.
+    pub work_started: bool,
     /// Há um trabalho em segundo plano rodando no projeto.
     pub work_running: bool,
     /// O projeto já tem gravações de tarefas anteriores, das quais ela pode estar falando.
     pub past_writes: bool,
 }
 
-const PROMISES: &[&str] = &[
-    "vou escrever", "vou criar", "vou gravar", "vou fazer", "vou montar", "vou começar", "vou atualizar",
-    "vou salvar", "vou arrumar", "vou corrigir", "vou reescrever", "vou continuar", "vou desenvolver",
+/// Falas de quem já está fazendo. "Vou" mais verbo é tratado à parte, em `plan`.
+const ONGOING: &[&str] = &[
     "tô escrevendo", "to escrevendo", "estou escrevendo", "tô fazendo", "estou fazendo", "tô criando",
-    "estou criando", "tô trabalhando", "estou trabalhando", "já comecei", "comecei a", "deixa comigo",
-    "te aviso quando", "aviso quando terminar",
+    "estou criando", "tô trabalhando", "estou trabalhando", "já comecei", "comecei a", "começando agora",
+    "deixa comigo", "pode deixar", "é pra já", "mãos à obra", "já volto", "te aviso quando", "aviso quando terminar",
 ];
+
+/// Depois de "vou": o que se cumpre na própria fala, sem trabalho nenhum.
+const TALK: &[&str] = &[
+    "contar", "explicar", "dizer", "falar", "responder", "perguntar", "sugerir", "ser", "estar", "ter", "ficar",
+    "esperar", "aguardar", "adorar", "amar", "gostar", "querer", "precisar", "poder", "conseguir", "saber",
+    "mostrar", "avisar", "resumir", "listar", "ajudar", "confessar", "admitir", "repetir", "citar", "concordar",
+    "discordar", "mentir", "pensar", "torcer", "chutar", "apostar", "chamar", "por",
+];
+/// O que se cumpre guardando na memória ou nas fichas.
+const KEEP: &[&str] = &["anotar", "guardar", "salvar", "registrar", "lembrar", "gravar", "atualizar"];
+const FILLER: &[&str] = &[
+    "já", "ja", "agora", "te", "lhe", "me", "logo", "só", "so", "mesmo", "então", "também", "tambem", "primeiro", "aqui", "isso", "tudo", "sim",
+];
+/// Frase que depende dele ainda não é promessa.
+const IF: &[&str] = &["se você", "se voce", "se quiser", "se tu", "se vc", "se preferir", "caso você", "quer que", "assim que você", "quando você"];
+
+#[derive(PartialEq, Clone, Copy)]
+enum Plan { Work, This, Move, Keep }
+
+/// "Vou fazer isso agora": o que ela disse que vai fazer, com qualquer verbo.
+fn plan(reply: &str) -> Option<Plan> {
+    let low = reply.to_lowercase();
+    let mut other = None;
+    for phrase in low.split_inclusive(['.', '!', '?', '\n', ';', ':']) {
+        if phrase.ends_with('?') || IF.iter().any(|w| has_word_start(phrase, w)) {
+            continue;
+        }
+        let words: Vec<&str> = phrase.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| !w.is_empty()).collect();
+        for (i, _) in words.iter().enumerate().filter(|(_, w)| **w == "vou") {
+            if i > 0 && matches!(words[i - 1], "não" | "nao" | "nem" | "nunca") {
+                continue;
+            }
+            let Some(verb) = words[i + 1..].iter().find(|w| !FILLER.contains(w)) else { continue };
+            // "fazê-lo", "criá-la" e "te-mandar" ficam com o verbo da frente.
+            let action = ["ar", "er", "ir", "or", "ôr"].iter().any(|e| verb.ends_with(e)) || verb.contains("-l");
+            if !action || TALK.contains(verb) {
+                continue;
+            }
+            if moves(phrase, false) {
+                other = Some(Plan::Move);
+            } else if *verb == "fazer" && words.iter().skip_while(|w| *w != verb).nth(1) == Some(&"isso") {
+                other = Some(Plan::This);
+            } else if !KEEP.contains(verb) {
+                return Some(Plan::Work);
+            } else {
+                other = other.or(Some(Plan::Keep));
+            }
+        }
+    }
+    other
+}
+
+/// A frase fala em transformar a conversa em projeto? `ask` aceita também os jeitos de pedir que, na
+/// boca dela, querem dizer trabalhar no projeto ("vou criar o projeto do contador").
+fn moves(phrase: &str, ask: bool) -> bool {
+    const MOVE: &[&str] = &["transform", "convert", "vira", "virar", "passa", "pass", "leva", "muda", "joga", "manda"];
+    const NEW: &[&str] = &["cria um projeto", "crie um projeto", "criar um projeto", "abre um projeto", "abrir um projeto", "faz um projeto", "faz disso um projeto", "novo projeto com"];
+    let place = ["projeto", "projetos", "workspace"].iter().any(|w| has_word_start(phrase, w));
+    place && (MOVE.iter().any(|w| has_word_start(phrase, w)) || (ask && NEW.iter().any(|w| has_word_start(phrase, w))))
+}
+
+/// Ele pediu para a conversa virar projeto?
+pub fn asks_project(request: &str) -> bool {
+    request.to_lowercase().split_inclusive(['.', '!', '?', '\n', ';']).any(|p| {
+        moves(p, true) && !["não", "nao", "como", "nem", "já", "projeto novo"].iter().any(|w| p.split_whitespace().take(3).any(|x| x == *w))
+    })
+}
+
+/// Sobrou na fala dela um trabalho que ainda precisa começar? "Vou fazer isso" é o próprio pedido, e
+/// quando o pedido era virar projeto não há trabalho nenhum a abrir.
+pub fn plans_work(request: &str, reply: &str) -> bool {
+    match plan(reply) {
+        Some(Plan::Work) => true,
+        Some(Plan::This) => !asks_project(request),
+        _ => false,
+    }
+}
 
 const CLAIMS: &[&str] = &[
     "escrevi", "salvei", "criei", "gravei", "atualizei", "registrei", "adicionei", "corrigi",
@@ -80,8 +164,22 @@ pub fn check(f: &Facts) -> Option<Rule> {
     if !f.changed_anything && claims_work(f.reply) && (asked || !f.past_writes) {
         return Some(Rule::ClaimedWithoutDoing);
     }
-    if f.front && !f.changed_anything && !f.work_running && says(f.reply, PROMISES) {
+    // Anotar na memória cumpre "vou guardar isso", mas não cumpre "vou criar o app".
+    let next = plan(f.reply);
+    if f.front && f.loose && (next == Some(Plan::Move) || asks_project(f.request)) {
+        return Some(Rule::ProjectNotMade);
+    }
+    let left = match next {
+        Some(Plan::Move) => false,
+        Some(Plan::Work | Plan::This) => plans_work(f.request, f.reply),
+        Some(Plan::Keep) => !f.changed_anything,
+        None => !f.changed_anything && !f.work_running && says(f.reply, ONGOING),
+    };
+    if f.front && !f.work_started && left {
         return Some(Rule::PromisedWithoutStarting);
+    }
+    if !f.front && left {
+        return Some(Rule::StoppedAtPromise);
     }
     if !f.wrote_files && f.reply.chars().count() > 2500 && asked {
         return Some(Rule::LongTextInChat);
@@ -97,7 +195,9 @@ impl Rule {
         match self {
             Rule::ClaimedWithoutDoing => "[Conferência do app] Sua resposta dá a entender que algo foi feito, mas o registro do app mostra que nenhuma ferramenta gravou nada nesta tarefa. Se o trabalho foi pedido, faça agora com as ferramentas (na conversa, comece com start_work). Se você falava de algo feito antes, ou se não era para gravar nada, escreva a resposta inteira de novo deixando isso claro. A resposta anterior não será mostrada.",
             Rule::LongTextInChat => "[Conferência do app] Você mandou um texto longo no chat e nada foi gravado. Se esse texto é conteúdo do projeto, grave agora no arquivo certo, completo, e atualize a memória e as fichas (na conversa, use start_work e peça para gravar o texto que você acabou de mandar). Se era só conversa ou explicação, responda apenas \"ok\".",
-            Rule::PromisedWithoutStarting => "[Conferência do app] Você disse que ia fazer, mas nenhum trabalho começou. Se ele pediu isso, chame start_work agora. Se não era uma promessa, responda apenas \"ok\".",
+            Rule::PromisedWithoutStarting => "[Conferência do app] Você disse que ia fazer, mas nenhum trabalho começou. Faça agora, nesta resposta: para criar ou mudar arquivos, chame start_work; se era só olhar algo, leia e já responda. Não peça licença nem diga de novo que vai fazer. Se isso já está num trabalho rodando, ou se não era uma promessa, responda apenas \"ok\".",
+            Rule::ProjectNotMade => "[Conferência do app] Ele quer que esta conversa vire um projeto, e ela ainda não virou. Chame make_workspace agora, sem pedir licença: escolha você o nome e escreva nas instruções tudo que já foi combinado. A tela dele vai junto para o projeto. Se já há o que fazer, chame também start_work nesta mesma resposta. Se ele não pediu isso, responda apenas \"ok\".",
+            Rule::StoppedAtPromise => "[Conferência do app] Você terminou dizendo o que ainda vai fazer, mas este é o trabalho em que se faz. Faça agora, com as ferramentas, até o fim do pedido. Só escreva o aviso final quando não faltar nada; se algo do pedido não der para fazer, diga o quê e por quê.",
             Rule::MemoryBehind => "[Conferência do app] Os arquivos foram gravados, mas a memória do projeto ainda não reflete isso. Chame update_memory com o status, o que ficou feito, o que falta e onde paramos. Se surgiram ou mudaram personagens, lugares, regras ou decisões, chame também save_records. Depois termine com uma frase curta.",
         }
     }
@@ -108,7 +208,7 @@ mod tests {
     use super::*;
 
     fn facts<'a>(request: &'a str, reply: &'a str) -> Facts<'a> {
-        Facts { request, reply, wrote_files: false, changed_anything: false, memory_updated_after_write: false, front: false, work_running: false, past_writes: false }
+        Facts { request, reply, wrote_files: false, changed_anything: false, memory_updated_after_write: false, front: false, loose: false, work_started: false, work_running: false, past_writes: false }
     }
 
     #[test]
@@ -129,10 +229,59 @@ mod tests {
         let mut f = facts("faz o cap 2", "Deixa comigo, já vou escrever!");
         f.front = true;
         assert_eq!(check(&f), Some(Rule::PromisedWithoutStarting));
-        f.work_running = true;
+        f.work_started = true;
         assert_eq!(check(&f), None);
         f.reply = "Vou te contar o que eu acho dele.";
-        f.work_running = false;
+        f.work_started = false;
+        assert_eq!(check(&f), None);
+    }
+
+    #[test]
+    fn promessa_com_qualquer_verbo() {
+        let promised = |reply: &str, kept: bool| {
+            let f = Facts { front: true, changed_anything: kept, ..facts("e aí, bora?", reply) };
+            check(&f) == Some(Rule::PromisedWithoutStarting)
+        };
+        for r in ["Vou fazer isso agora!", "Perfeito, já vou preparar a tela.", "Vou agora mesmo ajustar o menu.", "Entendi. Vou configurá-la hoje.", "Tá, vou dar uma olhada nisso."] {
+            assert!(promised(r, false), "{r}");
+            assert!(promised(r, true), "memória não cumpre: {r}");
+        }
+        for r in ["Vou ser sincera: gostei.", "Vou te explicar como funciona.", "Se você quiser, vou criar outra.", "Não vou mexer em nada.", "Vou ao ponto: está bom.", "Quer saber o que eu vou escrever?"] {
+            assert!(!promised(r, false), "{r}");
+        }
+        assert!(promised("Vou guardar isso.", false) && !promised("Vou guardar isso.", true));
+    }
+
+    #[test]
+    fn pedido_de_projeto_no_chat() {
+        for r in ["transforma isso em projeto", "Beleza, faz isso virar projeto", "passa pra projetos", "muda pro chat de projetos", "cria um projeto com essa ideia", "dá pra transformar em projeto?"] {
+            assert!(asks_project(r), "{r}");
+        }
+        for r in ["não transforma em projeto ainda", "como eu passo pra projetos?", "o que você acha do projeto?", "faz um app contador"] {
+            assert!(!asks_project(r), "{r}");
+        }
+        let mut f = facts("pode sim", "Vou transformar em projeto agora!");
+        (f.front, f.loose) = (true, true);
+        assert_eq!(check(&f), Some(Rule::ProjectNotMade));
+        f.loose = false;
+        assert_eq!(check(&f), None);
+        f.request = "transforma em projeto";
+        f.reply = "Vou fazer isso agora!";
+        assert_eq!(check(&f), None);
+        // Virou projeto e ficou devendo o trabalho.
+        f.reply = "Virou projeto! Agora vou montar a primeira tela.";
+        assert_eq!(check(&f), Some(Rule::PromisedWithoutStarting));
+    }
+
+    #[test]
+    fn trabalho_nao_termina_em_promessa() {
+        let mut f = facts("Criar o menu", "Vou criar o menu agora.");
+        assert_eq!(check(&f), Some(Rule::StoppedAtPromise));
+        f.wrote_files = true;
+        f.changed_anything = true;
+        f.memory_updated_after_write = true;
+        assert_eq!(check(&f), Some(Rule::StoppedAtPromise));
+        f.reply = "O menu está em menu.html, com três opções.";
         assert_eq!(check(&f), None);
     }
 

@@ -41,7 +41,7 @@ end=lambda: rq('DELETE',S)
 if sys.argv[1] == 'reinstalado':
     # Banco e tela novos: os projetos voltam da pasta, cada um na área dele, e um deles já abre.
     wait('document.querySelector(".app")?.dataset.area=="code"&&document.querySelector(".title strong")'); shot('26-reinstalado')
-    click(el('.side .all')); wait('document.querySelectorAll(".tile").length==2'); print('reinstalar com projetos do Code: ok'); end()
+    click(el('.side .all')); wait('document.querySelectorAll(".tile").length==3'); print('reinstalar com projetos do Code: ok'); end()
 elif sys.argv[1] == 'criar':
     wait('document.body.innerText.includes("Falta a chave")'); shot('01-inicio')
     btn('Cadastrar chave'); wait('document.querySelector(".page-body form")')
@@ -185,6 +185,10 @@ else:
     # A ideia vira workspace por conversa e a tela acompanha.
     arrasta(0); wait('document.querySelector(".delivery")'); typ(el('.box textarea'),'isso vira workspace'); click(el('.send'))
     wait('document.querySelector(".app").dataset.area=="projetos"&&document.querySelector(".title strong")?.innerText=="Contador"&&!document.querySelector(".working")'); time.sleep(.4); shot('25-workspace'); print('virou workspace: ok')
+    # Ela só promete: o app transforma por ela e a tela vai junto, sem inventar trabalho.
+    arrasta(0); wait('document.querySelector(".hello")'); typ(el('.box textarea'),'Transforma isso em projeto'); click(el('.send'))
+    wait('document.querySelector(".app").dataset.area=="projetos"&&document.querySelector(".title strong")?.innerText=="Transforma isso em projeto"&&!document.querySelector(".working")'); time.sleep(.4)
+    assert js('return !document.querySelector(".work")'), 'virar projeto não é trabalho'; shot('25-promessa'); print('promessa cumprida pelo app: ok')
     rq('POST',S+'/window/rect',{'width':400,'height':820}); time.sleep(1); shot('10-celular')
     arrasta(2,'10-segurando'); time.sleep(.3); shot('10-code'); arrasta(1); time.sleep(.3)
     click(el('[aria-label="Central"]')); time.sleep(.4); shot('10-central'); btn('Projetos'); click(el('[aria-label="Opções de Contador"]')); time.sleep(.4); shot('10-passar'); click(el('[aria-label="Fechar"]')); js('history.back()'); time.sleep(.5)
