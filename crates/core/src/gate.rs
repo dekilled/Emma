@@ -54,7 +54,7 @@ const TALK: &[&str] = &[
 /// O que se cumpre guardando na memória ou nas fichas.
 const KEEP: &[&str] = &["anotar", "guardar", "salvar", "registrar", "lembrar", "gravar", "atualizar"];
 const FILLER: &[&str] = &[
-    "já", "ja", "agora", "te", "lhe", "me", "logo", "só", "so", "mesmo", "então", "também", "tambem", "primeiro", "aqui", "isso", "tudo", "sim",
+    "já", "ja", "agora", "te", "lhe", "me", "logo", "só", "so", "mesmo", "então", "também", "tambem", "primeiro", "aqui", "lá", "la", "isso", "tudo", "sim",
 ];
 /// Frase que depende dele ainda não é promessa.
 const IF: &[&str] = &["se você", "se voce", "se quiser", "se tu", "se vc", "se preferir", "caso você", "quer que", "assim que você", "quando você"];
@@ -249,6 +249,9 @@ mod tests {
         for r in ["Vou ser sincera: gostei.", "Vou te explicar como funciona.", "Se você quiser, vou criar outra.", "Não vou mexer em nada.", "Vou ao ponto: está bom.", "Quer saber o que eu vou escrever?"] {
             assert!(!promised(r, false), "{r}");
         }
+        // Conversa real que passava batida: nada começou.
+        let real = "É exatamente isso: vamos construir a base sólida passo a passo.\n\nVou iniciar o nosso primeiro trabalho em segundo plano para criar a estrutura inicial em HTML. Assim que a prévia estiver pronta, você já consegue abrir e testar no Lumna!\n\nVou lá estruturar!";
+        assert!(promised(real, true) && promised("Vou lá estruturar!", false));
         assert!(promised("Vou guardar isso.", false) && !promised("Vou guardar isso.", true));
     }
 

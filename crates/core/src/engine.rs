@@ -401,7 +401,7 @@ impl Engine {
     fn start_promised(self: &Arc<Self>, task: &Task, said: &str) -> Result<()> {
         let asked = task.request.lines().next().unwrap_or("").trim();
         let title = if asked.chars().count() > 12 { memory::clip(asked, 60) } else { "Fazer o combinado".into() };
-        let brief = format!("Ele disse: {}\n\nVocê respondeu: {}\n\nFaça agora, por inteiro, o que você disse que ia fazer. Use a conversa para os detalhes.", task.request.trim(), said.trim());
+        let brief = format!("Ele disse: {}\n\nVocê respondeu: {}\n\nFaça agora, por inteiro, o que você disse que ia fazer, e só isso: se ele quer ir aos poucos, entregue esta parte e deixe as próximas para combinar. Use a conversa para os detalhes.", task.request.trim(), said.trim());
         let wait = self.start_work(task, &title, &brief)?;
         let detail = if wait { "Entrou na fila: começa quando o pedido anterior terminar" } else { "Ela prometeu e não começou, então o app começou por ela" };
         let action = self.db.add_action(&task.id, "start_work", &title, true, detail)?;
