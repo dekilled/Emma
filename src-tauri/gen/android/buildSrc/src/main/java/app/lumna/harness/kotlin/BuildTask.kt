@@ -109,6 +109,12 @@ abstract class BuildTask : DefaultTask() {
         log.parentFile.mkdirs()
         log.writeBytes(captured.toByteArray())
         System.out.write(captured.toByteArray())
+        if (result.exitValue != 0) {
+            val tail = captured.toString(Charsets.UTF_8).lines().takeLast(25).joinToString("%0A") {
+                it.replace("%", "%25").replace("\r", "")
+            }
+            println("::error title=android-build::$tail")
+        }
         result.assertNormalExitValue()
     }
 }

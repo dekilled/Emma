@@ -430,6 +430,13 @@ pub fn clone(url: &str, path: &Path, branch: &str, cred: &Credential) -> Result<
     if !branch.is_empty() {
         builder.branch(&branch)?;
     }
+    builder.remote_create(|repo, name, url| {
+        if let Ok(mut c) = repo.config() {
+            let _ = c.set_bool("core.filemode", false);
+            let _ = c.set_bool("core.autocrlf", false);
+        }
+        repo.remote(name, url)
+    });
     let repo = builder.clone(&url, path)?;
     let mut c = repo.config()?;
     c.set_bool("core.filemode", false)?;
@@ -617,7 +624,8 @@ mod tests {
         if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
             let msg = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
             let _ = std::fs::create_dir_all("../../telas");
-            let _ = std::fs::write(format!("../../telas/git-{name}.log"), msg);
+            let _ = std::fs::write(format!("../../telas/git-{name}.log"), &msg);
+            println!("::error title=git-{name}::{}", msg.replace('%', "%25").replace('\n', "%0A").replace('\r', "%0D"));
             std::panic::resume_unwind(e);
         }
     }
