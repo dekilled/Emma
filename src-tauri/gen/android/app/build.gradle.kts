@@ -90,9 +90,11 @@ gradle.taskGraph.whenReady {
     log.parentFile.mkdirs()
     log.writeText(allTasks.joinToString("\n") { it.path } + "\n")
 }
-gradle.buildFinished { result ->
-    val log = File(rootDir, "../../../telas/gradle-result.log")
-    log.parentFile.mkdirs()
-    val failure: Throwable? = result.failure
-    log.writeText(if (failure == null) "ok\n" else generateSequence(failure) { it.cause }.joinToString("\n") { it.toString() } + "\n")
-}
+gradle.addBuildListener(object : org.gradle.BuildAdapter() {
+    override fun buildFinished(result: org.gradle.BuildResult) {
+        val log = File(rootDir, "../../../telas/gradle-result.log")
+        log.parentFile.mkdirs()
+        val failure: Throwable? = result.failure
+        log.writeText(if (failure == null) "ok\n" else generateSequence(failure) { it.cause }.joinToString("\n") { it.toString() } + "\n")
+    }
+})
