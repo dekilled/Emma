@@ -80,6 +80,8 @@ abstract class BuildTask : DefaultTask() {
                         environment("RANLIB_$name", File(bin, "llvm-ranlib$ext").path)
                     }
                 }
+                environment("ANDROID_NDK_HOME", ndk)
+                environment("ANDROID_NDK_ROOT", ndk)
                 environment("TARGET_AR", File(bin, "llvm-ar$ext").path)
                 environment("TARGET_RANLIB", File(bin, "llvm-ranlib$ext").path)
                 environment("AR", File(bin, "llvm-ar$ext").path)

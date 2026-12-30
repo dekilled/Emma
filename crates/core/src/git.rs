@@ -613,6 +613,11 @@ mod tests {
         let d = diff(t.path(), &c.id).unwrap();
         assert_eq!(d.iter().map(|c| (c.path.as_str(), c.status)).collect::<Vec<_>>(), [("a.txt", "saiu"), ("meu.txt", "novo")]);
     }
+    fn file_url(path: &Path) -> String {
+        let path = path.display().to_string().replace('\\', "/");
+        if path.starts_with('/') { format!("file://{path}") } else { format!("file:///{path}") }
+    }
+
     fn bare_com_um_commit() -> (tempfile::TempDir, std::path::PathBuf, String) {
         let t = tempfile::tempdir().unwrap();
         let bare = t.path().join("remoto.git");
@@ -624,7 +629,7 @@ mod tests {
         files::write_bytes(&seed, "a.txt", b"um\n").unwrap();
         ensure(&seed).unwrap();
         let cred = Credential::default();
-        connect(&seed, &bare.to_string_lossy(), "main", &cred).unwrap();
+        connect(&seed, &file_url(&bare), "main", &cred).unwrap();
         push(&seed, &cred).unwrap();
         (t, bare, seed.to_string_lossy().to_string())
     }
@@ -635,8 +640,8 @@ mod tests {
         let cred = Credential::default();
         let um = t.path().join("um");
         let dois = t.path().join("dois");
-        clone(&bare.to_string_lossy(), &um, "", &cred).unwrap();
-        clone(&bare.to_string_lossy(), &dois, "", &cred).unwrap();
+        clone(&file_url(&bare), &um, "", &cred).unwrap();
+        clone(&file_url(&bare), &dois, "", &cred).unwrap();
         assert_eq!(std::fs::read_to_string(um.join("a.txt")).unwrap(), "um\n");
 
         files::write_bytes(&um, "a.txt", b"dois\n").unwrap();
@@ -658,8 +663,8 @@ mod tests {
         let cred = Credential::default();
         let um = t.path().join("um");
         let dois = t.path().join("dois");
-        clone(&bare.to_string_lossy(), &um, "", &cred).unwrap();
-        clone(&bare.to_string_lossy(), &dois, "", &cred).unwrap();
+        clone(&file_url(&bare), &um, "", &cred).unwrap();
+        clone(&file_url(&bare), &dois, "", &cred).unwrap();
 
         // Lados diferentes, arquivos diferentes: merge limpo.
         files::write_bytes(&um, "b.txt", b"do um\n").unwrap();
