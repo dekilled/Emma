@@ -6,7 +6,7 @@ use crate::gate::{self, Facts, Rule};
 use crate::model::*;
 use crate::provider::{self, Delta, Failure, Request, Stop};
 use crate::secrets::SecretStore;
-use crate::{context, emma, err, files, git, media, memory, mirror, scene, tools, Error, Result};
+use crate::{context, emma, err, files, git, ledger, media, memory, mirror, scene, tools, Error, Result};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -77,6 +77,35 @@ pub struct Start<'a> {
 /// Código curto de um trabalho, para o modelo citar.
 pub fn short(id: &str) -> &str {
     id.get(id.len().saturating_sub(6)..).unwrap_or(id)
+}
+
+/// Manifesto opcional do start_work: caminhos relativos, sem repetir, que o ledger confere no fim.
+fn expected_files(root: &Path, input: &serde_json::Value) -> Result<Vec<String>> {
+    let Some(value) = input.get("expected_files") else {
+        return Ok(vec![]);
+    };
+    let Some(items) = value.as_array() else {
+        return err("O campo expected_files precisa ser uma lista de caminhos. Nada começou.");
+    };
+
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        let Some(raw) = item.as_str().map(str::trim).filter(|v| !v.is_empty()) else {
+            return err("Todo arquivo esperado precisa ser um caminho de texto. Nada começou.");
+        };
+        let path = tools::norm(raw);
+        if mirror::is_mirror(&path) {
+            return err(format!("\"{path}\" é escrito pelo app e não entra nos arquivos esperados. Nada começou."));
+        }
+        let resolved = files::resolve(root, &path)?;
+        if resolved.is_dir() {
+            return err(format!("\"{path}\" é uma pasta, não um arquivo esperado. Nada começou."));
+        }
+        if !out.contains(&path) {
+            out.push(path);
+        }
+    }
+    Ok(out)
 }
 
 impl Engine {
@@ -369,11 +398,18 @@ impl Engine {
     }
 
     /// Abre um trabalho em segundo plano a partir de uma mensagem da conversa.
-    fn start_work(self: &Arc<Self>, parent: &Task, title: &str, brief: &str, skill: &str) -> Result<(bool, String)> {
+    fn start_work(self: &Arc<Self>, parent: &Task, title: &str, brief: &str, skill: &str, expected_files: &[String]) -> Result<(bool, String)> {
+        let mut request = format!("{}\n\n{}", title.trim(), brief.trim());
+        if !expected_files.is_empty() {
+            request.push_str("\n\n[Arquivos esperados]");
+            for path in expected_files {
+                request.push_str(&format!("\n- {path}"));
+            }
+        }
         let task = Task {
             id: new_id(),
             parent_id: Some(parent.id.clone()),
-            request: format!("{}\n\n{}", title.trim(), brief.trim()),
+            request,
             limit_usd: self.db.task_limit(),
             cost_usd: 0.0,
             created_at: now(),
@@ -426,7 +462,7 @@ impl Engine {
         let asked = task.request.lines().next().unwrap_or("").trim();
         let title = if asked.chars().count() > 12 { memory::clip(asked, 60) } else { "Fazer o combinado".into() };
         let brief = format!("Ele disse: {}\n\nVocê respondeu: {}\n\nFaça agora, por inteiro, o que você disse que ia fazer, e só isso: se ele quer ir aos poucos, entregue esta parte e deixe as próximas para combinar. Use a conversa para os detalhes.", task.request.trim(), said.trim());
-        let (wait, _) = self.start_work(task, &title, &brief, "")?;
+        let (wait, _) = self.start_work(task, &title, &brief, "", &[])?;
         let detail = if wait { "Entrou na fila: começa quando o pedido anterior terminar" } else { "Ela prometeu e não começou, então o app começou por ela" };
         let action = self.db.add_action(&task.id, "start_work", &title, true, detail)?;
         self.sink.emit(Event::Action { action });
@@ -462,8 +498,9 @@ impl Engine {
             if works >= max {
                 return err(format!("Nesta área cada mensagem abre até {max} trabalho(s). Junte o resto em um deles ou use adjust_work."));
             }
+            let expected_files = expected_files(&self.root(&task.project_id)?, &call.input)?;
             self.speak(&task.id, shown, say)?;
-            let (wait, skill) = self.start_work(task, title, brief, call.input["specialty"].as_str().unwrap_or(""))?;
+            let (wait, skill) = self.start_work(task, title, brief, call.input["specialty"].as_str().unwrap_or(""), &expected_files)?;
             let how = if wait { "Entrou na fila: começa quando o pedido anterior terminar" } else { "Começou em segundo plano" };
             (title.to_string(), if skill.is_empty() { how.to_string() } else { format!("{how}. Especialidade: {skill}") })
         } else if call.name == "make_workspace" {
@@ -762,6 +799,7 @@ impl Engine {
             }
         }
 
+        let ledger_before = ledger::snapshot(&root);
         let mut used_rules: HashSet<Rule> = HashSet::new();
         let mut cuts = 0;
         let mut blank = false;
@@ -927,7 +965,33 @@ impl Engine {
                     // Só virou projeto e ficou devendo o trabalho: mais uma volta, para ela começar já.
                     let owes = !reply.calls.iter().any(|c| tools::manages(&c.name) && c.name != "make_workspace") && gate::plans_work(&task.request, &shown);
                     if front && spoke && !owes {
-                        return self.finish(&shown);
+                        // O say já foi conferido em parte, mas o texto da resposta também pode
+                        // anunciar pronto antes de qualquer recibo. Não libera a conversa assim.
+                        let acts = self.db.actions(id)?;
+                        let unverified = ledger::unverified_claims(
+                            &root,
+                            &task.request,
+                            &shown,
+                            &acts,
+                            &ledger_before,
+                            true,
+                            self.db.has_writes(&task.project_id)?,
+                        );
+                        if unverified.is_empty() {
+                            return self.finish(&shown);
+                        }
+                        if used_rules.insert(Rule::UnverifiedClaim) {
+                            self.push(id, &mut msgs, Msg::user(ledger::nudge(&unverified)))?;
+                            shown = before;
+                            self.db.set_reply(id, &shown)?;
+                            self.sink.emit(Event::Replace { task_id: id.into(), text: shown.clone() });
+                            self.activity(id, "Conferindo se foi feito mesmo");
+                            continue;
+                        }
+                        return Ok(End::Done(Some(format!(
+                            "A resposta afirma algo que o app não confirmou: {}.",
+                            unverified.join("; ")
+                        ))));
                     }
                 }
                 Stop::End => {
@@ -937,6 +1001,8 @@ impl Engine {
                     let last_mem = ok.iter().rposition(|a| a.tool == "update_memory");
                     // A cópia deixa a fala dela livre para ser trocada logo abaixo.
                     let said = if front && !promised { shown.clone() } else { text.clone() };
+                    let past_writes = self.db.has_writes(&task.project_id)?;
+                    let unverified = ledger::unverified_claims(&root, &task.request, &said, &acts, &ledger_before, front, past_writes);
                     let facts = Facts {
                         request: &task.request,
                         reply: &said,
@@ -947,7 +1013,8 @@ impl Engine {
                         loose: self.db.project(&task.project_id)?.kind == "chat",
                         work_started: ok.iter().any(|a| tools::manages(&a.tool) && a.tool != "make_workspace"),
                         work_running: !self.db.open_works(&task.project_id)?.is_empty(),
-                        past_writes: self.db.has_writes(&task.project_id)?,
+                        past_writes,
+                        unverified: &unverified,
                     };
                     // Avisada, ela pode dizer que não era o caso.
                     let no = text.trim().trim_end_matches(['.', '!']).eq_ignore_ascii_case("ok");
@@ -995,14 +1062,33 @@ impl Engine {
                             if !text.is_empty() {
                                 self.push(id, &mut msgs, raw_msg)?;
                             }
-                            self.push(id, &mut msgs, Msg::user(rule.nudge()))?;
-                            if rule == Rule::ClaimedWithoutDoing {
+                            let nudge = if rule == Rule::UnverifiedClaim {
+                                ledger::nudge(&unverified)
+                            } else {
+                                rule.nudge().to_string()
+                            };
+                            self.push(id, &mut msgs, Msg::user(nudge))?;
+                            if matches!(rule, Rule::ClaimedWithoutDoing | Rule::UnverifiedClaim) {
                                 shown = before;
                                 self.db.set_reply(id, &shown)?;
                                 self.sink.emit(Event::Replace { task_id: id.into(), text: shown.clone() });
                             }
                             self.activity(id, "Conferindo se foi feito mesmo");
                             continue;
+                        }
+                        Some(Rule::UnverifiedClaim) => {
+                            self.push(id, &mut msgs, raw_msg)?;
+                            if front {
+                                End::Done(Some(format!(
+                                    "A resposta afirma algo que o app não confirmou: {}.",
+                                    unverified.join("; ")
+                                )))
+                            } else {
+                                End::Failed(format!(
+                                    "Ela anunciou pronto, mas o registro e o disco não confirmam: {}. Toque em Continuar para ela fazer de verdade.",
+                                    unverified.join("; ")
+                                ))
+                            }
                         }
                         Some(Rule::ClaimedWithoutDoing) => {
                             self.push(id, &mut msgs, raw_msg)?;

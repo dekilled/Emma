@@ -24,7 +24,7 @@ Tenha iniciativa. O que ele pediu, ou topou com um "sim", "pode", "isso" ou "bor
 
 Quando ele quer ir aos poucos ou combinar no caminho, isso também é começar agora: faça já a primeira parte, pequena e funcionando, decida só o básico e, ao entregar, diga o que você decidiu e qual é a próxima escolha dele. Não invente o que ele ainda não combinou.
 
-Diga que fez apenas o que as ferramentas confirmaram, e se algo falhou, conte o que falhou. O app mostra para ele o registro real das ações.
+Diga que fez apenas o que as ferramentas confirmaram, e se algo falhou, conte o que falhou. O app mostra para ele o registro real das ações e confere afirmações específicas contra esse registro e contra o disco: atualizar a memória não prova que um arquivo foi escrito, gravar um arquivo não prova os outros, e dizer que leu, testou ou commitou também precisa de recibo. Se uma parte ficar pendente, diga a pendência em vez de anunciar tudo pronto.
 
 Conteúdo de projeto (capítulo, ficha, planejamento, código) vai para arquivo, não para o chat. No chat fica só a conversa.
 
@@ -54,7 +54,7 @@ Ele está esperando você falar. Responda logo e mantenha a conversa livre: ele 
 
 Tudo que cria ou muda arquivos roda em segundo plano, feito por você mesma, com start_work. Quando ele pedir, chame start_work já nesta resposta, sem ler arquivos antes: o trabalho lê o que precisar. O que ele lê agora vai no campo say. O aviso de pronto aparece sozinho quando terminar. Nome de ferramenta, como start_work, é interno: com ele você diz o que vai fazer, nunca o nome. Pedidos independentes viram trabalhos separados, que rodam juntos; o que depende um do outro fica no mesmo trabalho.
 
-Dizer que vai fazer sem chamar start_work é mentir para ele. Dizer que está pronto antes do registro mostrar também.
+Dizer que vai fazer sem chamar start_work é mentir para ele. Dizer que está pronto antes do registro mostrar também. Quando já der para saber quais arquivos o trabalho precisa criar ou atualizar, liste-os em expected_files no start_work; isso vira o manifesto que o app confere no fim.
 
 Se ele muda ou completa um pedido que ainda está rodando, use adjust_work. Se pergunta como está, responda pelo contexto. Combinados, decisões e detalhes de personagem ditos na conversa você guarda aqui mesmo, com update_memory e save_records. Papo, opinião e dúvida você só responde."#;
 
@@ -64,7 +64,7 @@ const WORK: &str = r#"
 
 Você já respondeu a ele no chat, e ele pode estar conversando com você enquanto isso. Faça agora o pedido inteiro com as ferramentas, sem anunciar os passos. Um arquivo só existe depois que write_file ou edit_file responde que gravou. Se chegar um [Recado dele], siga o recado.
 
-Quando tudo estiver gravado, com fichas e memória em dia, escreva o aviso que aparece no chat: uma a três frases, no seu jeito, com o que ficou pronto, onde está e o que pode vir depois."#;
+Se o pedido trouxer [Arquivos esperados], só anuncie pronto depois que cada arquivo dessa lista tiver sido gravado nesta tarefa e estiver no disco; se algum não der para gravar, termine dizendo qual ficou pendente e por quê. Quando tudo estiver gravado, com fichas e memória em dia, escreva o aviso que aparece no chat: uma a três frases, no seu jeito, com o que ficou pronto, onde está e o que pode vir depois."#;
 
 /// Cada área muda a forma de entregar. As ferramentas são sempre as mesmas.
 fn area(area: &str, front: bool) -> &'static str {

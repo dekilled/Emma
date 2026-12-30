@@ -34,7 +34,8 @@ pub fn defs(front: bool, area: &str, closed: bool, skills: &[String]) -> Vec<Too
         schema: json!({"type": "object", "properties": {
             "say": say,
             "title": s("Nome curto do trabalho, por exemplo: Escrever o capítulo 2"),
-            "brief": s("O pedido completo, com tudo que ele quer, o que foi combinado e o resultado esperado")
+            "brief": s("O pedido completo, com tudo que ele quer, o que foi combinado e o resultado esperado"),
+            "expected_files": {"type": "array", "items": {"type": "string"}, "description": "Arquivos relativos que este trabalho precisa criar ou atualizar para estar pronto, quando já der para saber. Exemplo: historia/capitulo-01.md, historia/biblia-do-mundo.md, historia/status-do-projeto.md. O app confere cada um no disco antes de aceitar o aviso de pronto"}
         }, "required": ["say", "title", "brief"], "additionalProperties": false}),
     });
     if let (false, Some(start)) = (skills.is_empty(), all.last_mut()) {

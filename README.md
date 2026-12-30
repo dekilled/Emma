@@ -29,7 +29,7 @@ Agente pessoal que roda dentro do app, no Android, no Windows e no Linux. Só o 
 
 ### Quando a IA diz que fez e não fez
 
-O app confere cada resposta contra o registro das ferramentas. Se ela diz que gravou e nada foi gravado, o texto é descartado e ela precisa fazer ou se corrigir. Se insistir, aparece um aviso. Se gravar arquivos sem atualizar a memória, o app cobra a atualização. Arquivos marcados com o alfinete acompanham toda tarefa e, se forem grandes demais, precisam ser lidos antes de qualquer escrita.
+O app confere cada resposta contra o registro das ferramentas e contra o disco. Se ela diz que gravou e nada foi gravado, o texto é descartado e ela precisa fazer ou se corrigir. Se insistir, aparece um aviso. A conferência é específica: atualizar a memória não prova que um capítulo foi escrito, gravar um arquivo não prova os outros, e dizer que leu, atualizou fichas, testou ou commitou também precisa do recibo correspondente. Quando o trabalho começa com uma lista de arquivos esperados, cada arquivo precisa ter sido gravado naquela tarefa e continuar presente e não vazio antes de o aviso de pronto ser aceito. Se gravar arquivos sem atualizar a memória, o app cobra a atualização. Arquivos marcados com o alfinete acompanham toda tarefa e, se forem grandes demais, precisam ser lidos antes de qualquer escrita.
 
 Ao trocar de área pelos pontinhos, um aviso diz onde a conversa ficou e tem um botão Voltar.
 
