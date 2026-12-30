@@ -1,6 +1,6 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile } from "@tauri-apps/plugin-fs";
-import { ArrowRightLeft, AudioLines, ChevronDown, Brain, FileDown, FileUp, Folder, FolderOpen, Gauge, HardDrive, KeyRound, Pencil, Play, Plus, Sparkles, Trash2 } from "lucide-react";
+import { ArrowRightLeft, AudioLines, ChevronDown, Brain, FileDown, FileUp, Folder, FolderOpen, Gauge, GitBranch, HardDrive, KeyRound, Pencil, Play, Plus, Sparkles, Trash2 } from "lucide-react";
 import { FormEvent, useEffect, useState } from "react";
 import { Boot, call, filesHidden, isAndroid, MemoryItem, Model, Profile, Project, Provider } from "./api";
 import { pickedName, ShowFolder, toB64 } from "./Files";
@@ -449,6 +449,11 @@ export function ProjectForm({ project, kind, onSaved, onClose, onDelete, onMove 
   const [instructions, setInstructions] = useState(project?.instructions ?? "");
   const [closed, setClosed] = useState(project?.closed ?? false);
   const [error, setError] = useState("");
+  const [cloneUrl, setCloneUrl] = useState("");
+  const [cloneBranch, setCloneBranch] = useState("");
+  const [cloneUser, setCloneUser] = useState("");
+  const [cloneToken, setCloneToken] = useState("");
+  const [cloning, setCloning] = useState(false);
   async function submit(e: FormEvent) {
     e.preventDefault();
     try {
@@ -457,6 +462,20 @@ export function ProjectForm({ project, kind, onSaved, onClose, onDelete, onMove 
         : await call<Project>("project_create", { name, instructions, closed, kind }));
     } catch (x) {
       setError(String(x));
+    }
+  }
+  async function clonar() {
+    setCloning(true);
+    setError("");
+    try {
+      await onSaved(await call<Project>("git_clone", {
+        name: name.trim(), url: cloneUrl.trim(), branch: cloneBranch.trim(),
+        username: cloneUser.trim(), token: cloneToken, kind,
+      }));
+    } catch (x) {
+      setError(String(x));
+    } finally {
+      setCloning(false);
     }
   }
   async function importar() {
@@ -476,6 +495,28 @@ export function ProjectForm({ project, kind, onSaved, onClose, onDelete, onMove 
         <Field label="Instruções" hint="Entram em todas as conversas deste projeto."><textarea rows={7} value={instructions} onChange={(e) => setInstructions(e.target.value)} /></Field>
         <label className="tick"><input type="checkbox" checked={closed} onChange={(e) => setClosed(e.target.checked)} /> As memórias deste projeto não saem daqui</label>
         {project && <p className="dim path">{project.folder}</p>}
+        {!project && (
+          <details className="advanced">
+            <summary>Clonar um repositório Git</summary>
+            <div className="stack">
+              <Field label="Endereço HTTPS" hint="Exemplo: https://github.com/voce/projeto.git. O nome acima pode ficar vazio.">
+                <input value={cloneUrl} onChange={(e) => setCloneUrl(e.target.value)} inputMode="url" autoCapitalize="none" autoCorrect="off" />
+              </Field>
+              <Field label="Ramo" hint="Vazio usa o ramo principal do repositório.">
+                <input value={cloneBranch} onChange={(e) => setCloneBranch(e.target.value)} autoCapitalize="none" autoCorrect="off" placeholder="main" />
+              </Field>
+              <Field label="Usuário" hint="No GitHub pode deixar vazio.">
+                <input value={cloneUser} onChange={(e) => setCloneUser(e.target.value)} autoCapitalize="none" autoCorrect="off" />
+              </Field>
+              <Field label="Token de acesso" hint="Só para repositório privado. Fica no cofre do aparelho.">
+                <input type="password" value={cloneToken} onChange={(e) => setCloneToken(e.target.value)} autoCapitalize="none" autoCorrect="off" autoComplete="off" />
+              </Field>
+              <div className="buttons start">
+                <button type="button" disabled={cloning || !cloneUrl.trim()} onClick={clonar}><GitBranch /> {cloning ? "Clonando" : "Clonar repositório"}</button>
+              </div>
+            </div>
+          </details>
+        )}
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="buttons">
           {!project && <button type="button" onClick={importar}><FileUp /> Importar zip</button>}

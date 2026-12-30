@@ -51,11 +51,56 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
             json!({"project": project, "conversation": conversation})
         }
         "library" => json!(library::list(e)?),
-        "git_state" => e.git(s(a, "project_id")?, git::state)?,
+        "git_state" => {
+            let pid = s(a, "project_id")?;
+            let mut state = e.git(pid, git::state)?;
+            if state["remote"].is_object() {
+                state["remote"]["has_token"] = json!(e.git_has_token(pid));
+            }
+            state
+        }
         "git_start" => {
             e.git(s(a, "project_id")?, git::ensure)?;
             Value::Null
         }
+        "git_connect" => {
+            let pid = s(a, "project_id")?;
+            let token = a["token"].as_str().unwrap_or("");
+            let cred = e.git_credential(pid, a["username"].as_str().unwrap_or(""), token)?;
+            let state = e.git(pid, |r| git::connect(r, s(a, "url")?, a["branch"].as_str().unwrap_or(""), &cred))?;
+            e.git_save_token(pid, token)?;
+            state
+        }
+        "git_fetch" | "git_pull" | "git_push" => {
+            let pid = s(a, "project_id")?;
+            let token = a["token"].as_str().unwrap_or("");
+            let cred = e.git_credential(pid, a["username"].as_str().unwrap_or(""), token)?;
+            let state = e.git(pid, |r| match cmd {
+                "git_fetch" => git::fetch(r, &cred),
+                "git_pull" => git::pull(r, &cred),
+                _ => git::push(r, &cred),
+            })?;
+            e.git_save_token(pid, token)?;
+            // Depois de puxar, memória e fichas que vieram do remoto entram no banco.
+            if cmd == "git_pull" {
+                e.sync(pid)?;
+            }
+            state
+        }
+        "git_disconnect" => {
+            let pid = s(a, "project_id")?;
+            let state = e.git(pid, git::disconnect)?;
+            e.git_forget_token(pid)?;
+            state
+        }
+        "git_clone" => json!(e.clone_project(
+            a["name"].as_str().unwrap_or(""),
+            s(a, "url")?,
+            a["branch"].as_str().unwrap_or(""),
+            a["username"].as_str().unwrap_or(""),
+            a["token"].as_str().unwrap_or(""),
+            a["kind"].as_str().unwrap_or("code"),
+        )?),
         "git_diff" => json!(e.git(s(a, "project_id")?, |r| git::diff(r, a["id"].as_str().unwrap_or("")))?),
         "git_commit" => json!(e.git(s(a, "project_id")?, |r| git::commit(r, None, s(a, "title")?, ""))?),
         "project_update" => {

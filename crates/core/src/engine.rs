@@ -726,6 +726,74 @@ impl Engine {
         f(&self.root(project_id)?)
     }
 
+    fn git_secret_id(project_id: &str) -> String {
+        format!("git:{project_id}")
+    }
+
+    /// Token novo entra no cofre só depois que o remoto aceita; campo vazio mantém o guardado.
+    pub fn git_credential(&self, project_id: &str, username: &str, token: &str) -> Result<git::Credential> {
+        let token = if token.trim().is_empty() {
+            self.secrets.get(&Self::git_secret_id(project_id))?.unwrap_or_default()
+        } else {
+            token.trim().to_string()
+        };
+        Ok(git::Credential { username: username.trim().to_string(), token })
+    }
+
+    pub fn git_save_token(&self, project_id: &str, token: &str) -> Result<()> {
+        if !token.trim().is_empty() {
+            self.secrets.set(&Self::git_secret_id(project_id), token.trim())?;
+        }
+        Ok(())
+    }
+
+    pub fn git_has_token(&self, project_id: &str) -> bool {
+        self.secrets.get(&Self::git_secret_id(project_id)).is_ok_and(|t| t.is_some_and(|v| !v.is_empty()))
+    }
+
+    pub fn git_forget_token(&self, project_id: &str) -> Result<()> {
+        self.secrets.delete(&Self::git_secret_id(project_id))
+    }
+
+    /// Clona um repositório e já entrega como projeto, com o token no cofre e a pasta sincronizada.
+    pub fn clone_project(&self, name: &str, url: &str, branch: &str, username: &str, token: &str, kind: &str) -> Result<Project> {
+        let name = if name.trim().is_empty() {
+            url.trim().trim_end_matches('/').rsplit('/').next().unwrap_or("projeto").trim_end_matches(".git").to_string()
+        } else {
+            name.trim().to_string()
+        };
+        if name.is_empty() {
+            return err("Dê um nome ao projeto.");
+        }
+        let id = new_id();
+        let dir = free_dir(&self.projects_dir.read().unwrap(), &mirror::safe_name(&name));
+        let cred = git::Credential { username: username.trim().to_string(), token: token.trim().to_string() };
+        let made = (|| -> Result<Project> {
+            git::clone(url, &dir, branch, &cred)?;
+            if let Some(s) = mirror::read_snapshot(&dir)? {
+                if !self.db.project_known(&s.project.id)? {
+                    let p = mirror::restore(&self.db, s, &dir, false)?;
+                    if !token.trim().is_empty() {
+                        self.secrets.set(&Self::git_secret_id(&p.id), token.trim())?;
+                    }
+                    return Ok(p);
+                }
+            }
+            let p = self.db.save_project(&id, &name, "", &dir.to_string_lossy())?;
+            let p = if matches!(kind, "projeto" | "code") { self.db.set_project_kind(&p.id, kind)? } else { p };
+            if !token.trim().is_empty() {
+                self.secrets.set(&Self::git_secret_id(&p.id), token.trim())?;
+            }
+            self.sync(&p.id)?;
+            Ok(p)
+        })();
+        if made.is_err() {
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = self.secrets.delete(&Self::git_secret_id(&id));
+        }
+        made
+    }
+
     /// Fecha o trabalho com um commit do que ele gravou. Falha de git aparece no registro.
     fn save_version(&self, task_id: &str) {
         let done = (|| -> Result<Option<Action>> {

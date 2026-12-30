@@ -58,6 +58,35 @@ abstract class BuildTask : DefaultTask() {
         val args = listOf("run", "--", "tauri", "android", "android-studio-script");
 
         execOperations.exec {
+            // O OpenSSL embutido do git procura <triple>-ranlib, que o NDK novo não traz.
+            // Apontar AR/RANLIB para o llvm do NDK aqui vale para CI e Android Studio.
+            val ndk = listOf("NDK_HOME", "ANDROID_NDK_HOME", "ANDROID_NDK_ROOT")
+                .firstNotNullOfOrNull { System.getenv(it)?.takeIf { v -> v.isNotBlank() } }
+                ?: listOf("ANDROID_HOME", "ANDROID_SDK_ROOT")
+                    .firstNotNullOfOrNull { System.getenv(it)?.takeIf { v -> v.isNotBlank() } }
+                    ?.let { File(it, "ndk").listFiles()?.filter { f -> f.isDirectory }?.maxByOrNull { f -> f.name }?.path }
+            if (ndk != null) {
+                val host = when {
+                    Os.isFamily(Os.FAMILY_WINDOWS) -> "windows-x86_64"
+                    Os.isFamily(Os.FAMILY_MAC) -> "darwin-x86_64"
+                    else -> "linux-x86_64"
+                }
+                val bin = File(ndk, "toolchains/llvm/prebuilt/$host/bin")
+                val ext = if (Os.isFamily(Os.FAMILY_WINDOWS)) ".exe" else ""
+                for (triple in listOf("aarch64-linux-android", "armv7-linux-androideabi", "i686-linux-android", "x86_64-linux-android")) {
+                    // cc e openssl-src leem nomes diferentes: com hífen, com sublinhado e TARGET_*.
+                    for (name in listOf(triple, triple.replace('-', '_'))) {
+                        environment("AR_$name", File(bin, "llvm-ar$ext").path)
+                        environment("RANLIB_$name", File(bin, "llvm-ranlib$ext").path)
+                    }
+                }
+                environment("ANDROID_NDK_HOME", ndk)
+                environment("ANDROID_NDK_ROOT", ndk)
+                environment("TARGET_AR", File(bin, "llvm-ar$ext").path)
+                environment("TARGET_RANLIB", File(bin, "llvm-ranlib$ext").path)
+                environment("AR", File(bin, "llvm-ar$ext").path)
+                environment("RANLIB", File(bin, "llvm-ranlib$ext").path)
+            }
             workingDir(File(projectDir, rootDirRel))
             executable(executable)
             args(args)

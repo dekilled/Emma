@@ -83,3 +83,4 @@ dependencies {
 }
 
 apply(from = file("tauri.build.gradle.kts"))
+
