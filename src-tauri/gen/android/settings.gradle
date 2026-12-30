@@ -1,3 +1,17 @@
 include ':app'
 
 apply from: 'tauri.settings.gradle'
+
+// Diagnóstico de CI: o log do job exige login, então a falha vira anotação.
+gradle.buildFinished { result ->
+    if (result.failure != null) {
+        def msgs = []
+        def e = result.failure
+        while (e != null) { msgs << e.toString(); e = e.cause }
+        def text = msgs.join('\n')
+        def dir = new File(settingsDir, '../../../telas')
+        dir.mkdirs()
+        new File(dir, 'gradle-failure.log').text = text
+        println "::error title=gradle-failure::" + text.replace('%', '%25').replace('\n', '%0A').replace('\r', '')
+    }
+}
