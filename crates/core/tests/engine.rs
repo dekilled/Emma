@@ -335,7 +335,7 @@ async fn nao_aceita_dizer_que_fez_sem_fazer() {
     let shown = app.reply(t["id"].as_str().unwrap());
     assert!(!shown.contains("todinho"), "a mentira não pode ficar na tela: {shown}");
     let b = bodies.lock().unwrap();
-    assert!(last_user(&b[1]).contains("nenhuma ferramenta gravou nada"));
+    assert!(last_user(&b[1]).contains("nenhuma gravação verificada"));
     assert!(last_user(&b[3]).contains("Chame update_memory"));
 }
 
@@ -348,7 +348,52 @@ async fn mentira_teimosa_vira_aviso() {
     let c = app.conversation(&app.call("project_create", json!({"name": "P"})));
     let t = app.send(&c, "salva aí");
     let t = app.wait(&c, &t).await;
-    assert!(t["warning"].as_str().unwrap().contains("não registrou nenhuma gravação"));
+    assert!(t["warning"].as_str().unwrap().contains("nenhuma gravação verificada"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn um_arquivo_nao_prova_os_tres_esperados() {
+    let expected = json!(["historia/capitulo-01.md", "historia/biblia-do-mundo.md", "historia/status-do-projeto.md"]);
+    let (url, bodies) = server(move |n, _| match n {
+        0 => claude("", &[("start_work", json!({
+            "say": "Bora! Já comecei aqui.",
+            "title": "Criar a estrutura da história",
+            "brief": "Crie o capítulo, a bíblia do mundo e o status do projeto.",
+            "expected_files": expected.clone()
+        }))]),
+        1 => claude("", &[
+            ("write_file", json!({"path": "historia/capitulo-01.md", "content": "# Capítulo 1\n\nA maré subiu."})),
+            ("update_memory", json!({"where_stopped": "Capítulo 1 criado."})),
+        ]),
+        2 => claude("Criei os três arquivos: historia/capitulo-01.md, historia/biblia-do-mundo.md e historia/status-do-projeto.md. Atualizei a memória.", &[]),
+        3 => claude("", &[
+            ("write_file", json!({"path": "historia/biblia-do-mundo.md", "content": "# Bíblia do mundo\n\nRegras da história."})),
+            ("write_file", json!({"path": "historia/status-do-projeto.md", "content": "# Status\n\nCapítulo 1 pronto."})),
+            ("update_memory", json!({"where_stopped": "Estrutura criada."})),
+        ]),
+        _ => claude("Agora sim: criei os três arquivos e atualizei a memória.", &[]),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup(&url);
+    let p = app.call("project_create", json!({"name": "P"}));
+    let c = app.conversation(&p);
+    let front = app.send(&c, "cria a estrutura da história");
+    assert_eq!(app.wait(&c, &front).await["status"], "done");
+    let open = app.call("conversation_open", json!({"id": c}));
+    let work = open["tasks"].as_array().unwrap().iter().find(|t| t["parent_id"] == front.as_str()).expect("nenhum trabalho começou").clone();
+    assert!(work["request"].as_str().unwrap().contains("[Arquivos esperados]"), "{work}");
+    let t = app.wait(&c, work["id"].as_str().unwrap()).await;
+    assert_eq!(t["status"], "done", "{t}");
+    assert_eq!(t["warning"], Value::Null);
+    for path in ["historia/capitulo-01.md", "historia/biblia-do-mundo.md", "historia/status-do-projeto.md"] {
+        assert!(dir.path().join("projetos/P").join(path).exists(), "faltou {path}");
+    }
+    let b = bodies.lock().unwrap();
+    let nudge = last_user(&b[3]);
+    assert!(nudge.contains("biblia-do-mundo.md") && nudge.contains("status-do-projeto.md"), "{nudge}");
+    assert!(nudge.contains("só 1 gravação"), "{nudge}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

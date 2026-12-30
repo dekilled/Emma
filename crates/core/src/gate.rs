@@ -4,6 +4,8 @@
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Rule {
+    /// Disse algo específico que o ledger de recibos e o disco não confirmam.
+    UnverifiedClaim,
     /// Disse que gravou, mas nenhuma gravação aconteceu.
     ClaimedWithoutDoing,
     /// Gravou arquivos e não atualizou a memória do projeto depois.
@@ -35,6 +37,8 @@ pub struct Facts<'a> {
     pub work_running: bool,
     /// O projeto já tem gravações de tarefas anteriores, das quais ela pode estar falando.
     pub past_writes: bool,
+    /// Afirmações específicas sem recibo correspondente, calculadas pelo ledger.
+    pub unverified: &'a [String],
 }
 
 /// Falas de quem já está fazendo. "Vou" mais verbo é tratado à parte, em `plan`.
@@ -144,6 +148,12 @@ pub fn claims_work(reply: &str) -> bool {
     says(reply, CLAIMS)
 }
 
+/// O pedido é de produção (escrever, criar, montar, atualizar), e não só conversa ou leitura?
+pub fn asks_work(request: &str) -> bool {
+    let low = request.to_lowercase();
+    PRODUCE.iter().any(|p| has_word_start(&low, p))
+}
+
 fn says(reply: &str, list: &[&str]) -> bool {
     let low = reply.to_lowercase();
     list.iter().any(|c| {
@@ -158,8 +168,10 @@ fn says(reply: &str, list: &[&str]) -> bool {
 }
 
 pub fn check(f: &Facts) -> Option<Rule> {
-    let low = f.request.to_lowercase();
-    let asked = PRODUCE.iter().any(|p| has_word_start(&low, p));
+    if !f.unverified.is_empty() {
+        return Some(Rule::UnverifiedClaim);
+    }
+    let asked = asks_work(f.request);
     // "Já terminei o capítulo 1" é verdade se o registro mostra gravações e ele só perguntou.
     if !f.changed_anything && claims_work(f.reply) && (asked || !f.past_writes) {
         return Some(Rule::ClaimedWithoutDoing);
@@ -193,6 +205,7 @@ pub fn check(f: &Facts) -> Option<Rule> {
 impl Rule {
     pub fn nudge(self) -> &'static str {
         match self {
+            Rule::UnverifiedClaim => "[Conferência do app] Sua resposta afirma algo que o registro e o disco não confirmam. Faça agora o que falta com as ferramentas, sem repetir a afirmação. Se alguma parte não der para fazer, termine dizendo exatamente o que ficou pendente e por quê. A resposta anterior não será mostrada.",
             Rule::ClaimedWithoutDoing => "[Conferência do app] Sua resposta dá a entender que algo foi feito, mas o registro do app mostra que nenhuma ferramenta gravou nada nesta tarefa. Se o trabalho foi pedido, faça agora com as ferramentas (na conversa, comece com start_work). Se você falava de algo feito antes, ou se não era para gravar nada, escreva a resposta inteira de novo deixando isso claro. A resposta anterior não será mostrada.",
             Rule::LongTextInChat => "[Conferência do app] Você mandou um texto longo no chat e nada foi gravado. Se esse texto é conteúdo do projeto, grave agora no arquivo certo, completo, e atualize a memória e as fichas (na conversa, use start_work e peça para gravar o texto que você acabou de mandar). Se era só conversa ou explicação, responda apenas \"ok\".",
             Rule::PromisedWithoutStarting => "[Conferência do app] Você disse que ia fazer, mas nenhum trabalho começou. Faça agora, nesta resposta: para criar ou mudar arquivos, chame start_work; se era só olhar algo, leia e já responda. Não peça licença nem diga de novo que vai fazer. Se isso já está num trabalho rodando, ou se não era uma promessa, responda apenas \"ok\".",
@@ -208,13 +221,23 @@ mod tests {
     use super::*;
 
     fn facts<'a>(request: &'a str, reply: &'a str) -> Facts<'a> {
-        Facts { request, reply, wrote_files: false, changed_anything: false, memory_updated_after_write: false, front: false, loose: false, work_started: false, work_running: false, past_writes: false }
+        Facts { request, reply, wrote_files: false, changed_anything: false, memory_updated_after_write: false, front: false, loose: false, work_started: false, work_running: false, past_writes: false, unverified: &[] }
     }
 
     #[test]
     fn pega_mentira() {
         assert_eq!(check(&facts("faz o cap 1", "Prontinho, amor! Escrevi o capítulo 1.")), Some(Rule::ClaimedWithoutDoing));
         assert_eq!(check(&facts("salva", "O arquivo foi criado em cap1.md")), Some(Rule::ClaimedWithoutDoing));
+    }
+
+    #[test]
+    fn afirmacao_sem_recibo_especifico_nao_passa() {
+        let issues = vec!["arquivo esperado sem gravação verificada: biblia.md".to_string()];
+        let mut f = facts("cria a estrutura", "Criei tudo.");
+        f.changed_anything = true;
+        f.wrote_files = true;
+        f.unverified = &issues;
+        assert_eq!(check(&f), Some(Rule::UnverifiedClaim));
     }
 
     #[test]
