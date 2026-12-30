@@ -64,14 +64,14 @@ A chave vai para o cofre do sistema. O app não copia o arquivo, e esconde do mo
 - Imagem só funciona com modelo que enxerga. PDF funciona com Anthropic e com a API da OpenAI; nos outros serviços compatíveis, a Emma avisa que não abre.
 - Plug-ins e conectores ainda não existem. A Central mostra os dois desligados.
 - A mensagem que cita o nome de um workspace fechado já conta como pedido para abrir. Os arquivos dele continuam aparecendo na Biblioteca.
-- Commits não vão para nenhum servidor. Memória, fichas e arquivos com chave de API ficam fora deles. Em um repositório que já era seu, só pedidos feitos no Code viram commit.
+- O projeto pode ser clonado de um repositório HTTPS e conectado a um remoto na aba de versões: buscar, puxar e enviar acontecem no aparelho, com o token guardado no cofre do sistema e nunca dentro da pasta. Puxar com mudança sem commit é recusado, merge sem conflito é feito sozinho e conflito é nomeado sem gravar nada. Memória, fichas e arquivos com chave de API ficam fora dos commits. Em um repositório que já era seu, só pedidos feitos no Code viram commit.
 
 - No Android não há terminal nem execução de código. Os projetos ficam em `Documentos/Lumna` depois que o acesso aos arquivos é liberado, e voltam inteiros se o app for reinstalado. Sem liberar, ficam na área do app e somem com ele. A chave de API sempre precisa ser digitada de novo.
 - No Linux, sem GNOME Keyring ou KWallet, a chave de API vale só até fechar o app.
 - O gasto é calculado pelos preços cadastrados. Quando o provedor não informa o consumo, ou a resposta cai no meio, o app estima.
 - A prévia só roda o que funciona no navegador. Servidor em Node, Python e afins não roda. O `localStorage` do app da prévia fica em `.lumna/previa.json`; IndexedDB e cookies não funcionam ali.
 - Se a mesma ficha mudar no app e no arquivo ao mesmo tempo, vale o arquivo. Apagar uma ficha por fora não a exclui; pelo app, sim.
-- Geração de imagem e sincronização ainda não existem. O motor já roda tarefas em paralelo e o banco já registra um diário de mudanças.
+- Geração de imagem ainda não existe. O motor já roda tarefas em paralelo e o banco já registra um diário de mudanças.
 
 ## Instalar
 

@@ -8,7 +8,8 @@ anthropic = { version = "0.5", features = ["reqwest-0_13"] }
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 futures-util = "0.3"
-git2 = { version = "0.22.0", default-features = false }
+git2 = { version = "0.22.0", default-features = false, features = ["https", "vendored-openssl"] }
+libgit2-sys = { version = "0.19.0", default-features = false, features = ["https", "vendored-openssl"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "http2", "multipart"] }
 roxmltree = "0.21.3"
