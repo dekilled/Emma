@@ -620,16 +620,6 @@ mod tests {
         let d = diff(t.path(), &c.id).unwrap();
         assert_eq!(d.iter().map(|c| (c.path.as_str(), c.status)).collect::<Vec<_>>(), [("a.txt", "saiu"), ("meu.txt", "novo")]);
     }
-    fn logged(name: &str, f: impl FnOnce()) {
-        if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
-            let msg = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
-            let _ = std::fs::create_dir_all("../../telas");
-            let _ = std::fs::write(format!("../../telas/git-{name}.log"), &msg);
-            println!("::error title=git-{name}::{}", msg.replace('%', "%25").replace('\n', "%0A").replace('\r', "%0D"));
-            std::panic::resume_unwind(e);
-        }
-    }
-
     fn file_url(path: &Path) -> String {
         let path = path.display().to_string().replace('\\', "/");
         if path.starts_with('/') { format!("file://{path}") } else { format!("file:///{path}") }
@@ -652,7 +642,7 @@ mod tests {
     }
 
     #[test]
-    fn clona_envia_e_puxa_avanco_direto() { logged("clona_envia_e_puxa_avanco_direto", || {
+    fn clona_envia_e_puxa_avanco_direto() { 
         let (t, bare, _seed) = bare_com_um_commit();
         let cred = Credential::default();
         let um = t.path().join("um");
@@ -672,11 +662,10 @@ mod tests {
         let s = pull(&dois, &cred).unwrap();
         assert_eq!(s["remote"]["behind"], 0);
         assert_eq!(std::fs::read_to_string(dois.join("a.txt")).unwrap(), "dois\n");
-        });
     }
 
     #[test]
-    fn junta_lados_que_andaram_e_recusa_conflito_e_sujeira() { logged("junta_lados_que_andaram_e_recusa_conflito_e_sujeira", || {
+    fn junta_lados_que_andaram_e_recusa_conflito_e_sujeira() { 
         let (t, bare, _seed) = bare_com_um_commit();
         let cred = Credential::default();
         let um = t.path().join("um");
@@ -709,7 +698,6 @@ mod tests {
         files::write_bytes(&dois, "solto.txt", b"sem commit\n").unwrap();
         let erro = pull(&dois, &cred).unwrap_err().0;
         assert!(erro.contains("sem commit"), "{erro}");
-        });
     }
 
     #[test]
