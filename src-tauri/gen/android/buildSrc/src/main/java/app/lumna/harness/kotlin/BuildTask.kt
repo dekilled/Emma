@@ -105,7 +105,7 @@ abstract class BuildTask : DefaultTask() {
             }
             args(listOf("--target", target))
         }
-        val log = File(File(projectDir, rootDirRel), "telas/android-build.log")
+        val log = File(File(projectDir, rootDirRel), "../telas/android-build.log")
         log.parentFile.mkdirs()
         log.writeBytes(captured.toByteArray())
         System.out.write(captured.toByteArray())

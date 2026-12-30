@@ -616,8 +616,8 @@ mod tests {
     fn logged(name: &str, f: impl FnOnce()) {
         if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
             let msg = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
-            let _ = std::fs::create_dir_all("telas");
-            let _ = std::fs::write(format!("telas/git-{name}.log"), msg);
+            let _ = std::fs::create_dir_all("../../telas");
+            let _ = std::fs::write(format!("../../telas/git-{name}.log"), msg);
             std::panic::resume_unwind(e);
         }
     }
