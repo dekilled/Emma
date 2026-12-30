@@ -84,18 +84,3 @@ dependencies {
 
 apply(from = file("tauri.build.gradle.kts"))
 
-// Diagnóstico de CI: registra tarefas e falha em telas/, que o CI sobe mesmo com erro.
-gradle.taskGraph.whenReady {
-    val log = File(rootDir, "../../../telas/gradle-tasks.log")
-    log.parentFile.mkdirs()
-    log.appendText("== graph ==\n" + allTasks.joinToString("\n") { it.path } + "\n")
-}
-gradle.addBuildListener(object : org.gradle.BuildAdapter() {
-    override fun buildFinished(result: org.gradle.BuildResult) {
-        val log = File(rootDir, "../../../telas/gradle-result.log")
-        log.parentFile.mkdirs()
-        val failure: Throwable? = result.failure
-        val outputs = File(projectDir, "build/outputs").walkTopDown().filter { it.isFile }.joinToString("\n") { "${it.path} ${it.length()}" }
-        log.appendText((if (failure == null) "ok\n" else generateSequence(failure) { it.cause }.joinToString("\n") { it.toString() } + "\n") + outputs + "\n")
-    }
-})
