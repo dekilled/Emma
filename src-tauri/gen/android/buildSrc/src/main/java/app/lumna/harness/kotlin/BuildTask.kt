@@ -1,3 +1,4 @@
+import java.io.ByteArrayOutputStream
 import java.io.File
 import org.apache.tools.ant.taskdefs.condition.Os
 import org.gradle.api.DefaultTask
@@ -57,7 +58,11 @@ abstract class BuildTask : DefaultTask() {
         val release = release ?: throw GradleException("release cannot be null")
         val args = listOf("run", "--", "tauri", "android", "android-studio-script");
 
-        execOperations.exec {
+        val captured = ByteArrayOutputStream()
+        val result = execOperations.exec {
+            isIgnoreExitValue = true
+            standardOutput = captured
+            errorOutput = captured
             // O OpenSSL embutido do git procura <triple>-ranlib, que o NDK novo não traz.
             // Apontar AR/RANLIB para o llvm do NDK aqui vale para CI e Android Studio.
             val ndk = listOf("NDK_HOME", "ANDROID_NDK_HOME", "ANDROID_NDK_ROOT")
@@ -99,6 +104,11 @@ abstract class BuildTask : DefaultTask() {
                 args("--release")
             }
             args(listOf("--target", target))
-        }.assertNormalExitValue()
+        }
+        val log = File(File(projectDir, rootDirRel), "telas/android-build.log")
+        log.parentFile.mkdirs()
+        log.writeBytes(captured.toByteArray())
+        System.out.write(captured.toByteArray())
+        result.assertNormalExitValue()
     }
 }
