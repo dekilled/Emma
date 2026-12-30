@@ -247,7 +247,8 @@ fn validate_url(url: &str) -> Result<String> {
             return err("Não cole o token dentro do endereço. Cole só o endereço e ponha o token no campo próprio.");
         }
     }
-    if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("file://") || url.starts_with('/')) {
+    let windows_path = url.len() > 2 && url.as_bytes()[1] == b':' && matches!(url.as_bytes()[2], b'/' | b'\\');
+    if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("file://") || url.starts_with('/') || windows_path) {
         return err("Use o endereço HTTPS do repositório, por exemplo https://github.com/voce/projeto.git.");
     }
     Ok(url)

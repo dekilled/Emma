@@ -73,10 +73,17 @@ abstract class BuildTask : DefaultTask() {
                 }
                 val bin = File(ndk, "toolchains/llvm/prebuilt/$host/bin")
                 val ext = if (Os.isFamily(Os.FAMILY_WINDOWS)) ".exe" else ""
-                for (triple in listOf("aarch64_linux_android", "armv7_linux_androideabi", "i686_linux_android", "x86_64_linux_android")) {
-                    environment("AR_$triple", File(bin, "llvm-ar$ext").path)
-                    environment("RANLIB_$triple", File(bin, "llvm-ranlib$ext").path)
+                for (triple in listOf("aarch64-linux-android", "armv7-linux-androideabi", "i686-linux-android", "x86_64-linux-android")) {
+                    // cc e openssl-src leem nomes diferentes: com hífen, com sublinhado e TARGET_*.
+                    for (name in listOf(triple, triple.replace('-', '_'))) {
+                        environment("AR_$name", File(bin, "llvm-ar$ext").path)
+                        environment("RANLIB_$name", File(bin, "llvm-ranlib$ext").path)
+                    }
                 }
+                environment("TARGET_AR", File(bin, "llvm-ar$ext").path)
+                environment("TARGET_RANLIB", File(bin, "llvm-ranlib$ext").path)
+                environment("AR", File(bin, "llvm-ar$ext").path)
+                environment("RANLIB", File(bin, "llvm-ranlib$ext").path)
             }
             workingDir(File(projectDir, rootDirRel))
             executable(executable)
