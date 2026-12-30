@@ -95,6 +95,7 @@ gradle.addBuildListener(object : org.gradle.BuildAdapter() {
         val log = File(rootDir, "../../../telas/gradle-result.log")
         log.parentFile.mkdirs()
         val failure: Throwable? = result.failure
-        log.writeText(if (failure == null) "ok\n" else generateSequence(failure) { it.cause }.joinToString("\n") { it.toString() } + "\n")
+        val outputs = File(projectDir, "build/outputs").walkTopDown().filter { it.isFile }.joinToString("\n") { "${it.path} ${it.length()}" }
+        log.writeText((if (failure == null) "ok\n" else generateSequence(failure) { it.cause }.joinToString("\n") { it.toString() } + "\n") + outputs + "\n")
     }
 })
