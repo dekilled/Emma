@@ -3,6 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { _android, chromium } from "playwright-core";
+import { aoVivo } from "./ao-vivo.mjs";
 
 const [step, endpoint, model] = process.argv.slice(2);
 const shots = process.env.SHOTS ?? "telas";
@@ -84,6 +85,8 @@ try {
     });
     if (!files) throw new Error("o repositório veio vazio");
     console.log("importar do git: ok");
+    at = "chat de voz ao vivo";
+    await aoVivo(page, model);
     await page.getByLabel("Central", { exact: true }).click();
     await page.getByRole("button", { name: "Projetos", exact: true }).click();
     await page.getByRole("button", { name: "Novo projeto" }).click();

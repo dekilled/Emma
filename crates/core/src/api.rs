@@ -75,6 +75,12 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
         "plugin_set_enabled" => json!(plugins::set_enabled(&e.plugins_dir, s(a, "id")?, a["enabled"].as_bool().unwrap_or(true))?),
         "plugin_set_settings" => json!(plugins::set_settings(&e.plugins_dir, s(a, "id")?, &a["settings"])?),
         "plugin_bridge" => plugins::bridge(&e.plugins_dir, s(a, "id")?, s(a, "method")?, &a["params"])?,
+        "plugin_ask" => json!(e.plugin_ask(s(a, "id")?, s(a, "text")?, a["about"].as_str().unwrap_or(""), a["spoken"].as_bool().unwrap_or(false))?),
+        "plugin_voice" => {
+            plugins::allowed(&e.plugins_dir, s(a, "id")?, "voice")?;
+            let v = voice::state(e)?;
+            json!({"hear": v["can_hear"], "speak": v["can_speak"]})
+        }
         "plugin_export" => plugins::package(&e.plugins_dir, s(a, "id")?)?,
         "plugin_import" => json!(plugins::import_package(&e.plugins_dir, &a["package"])?),
         "git_state" => {

@@ -21,28 +21,40 @@
     problem(`o app bloqueou ${e.blockedURI || "um conteúdo de fora"} (${e.effectiveDirective}): plug-in não carrega nada de fora, tudo vai dentro do HTML e a internet é por Lumna.http(url)`);
   });
 
+  // O microfone e a voz do navegador não existem nesta moldura. Como a tela costuma tratar a falha com
+  // uma frase bonita, sem isto ela passava por pronta e o botão de falar não fazia nada.
+  const own = document.currentScript;
+  addEventListener("load", () => {
+    const code = [...document.scripts].filter((s) => s !== own).map((s) => s.textContent).join("\n");
+    if (/SpeechRecognition|getUserMedia|MediaRecorder|speechSynthesis/.test(code)) {
+      problem("a tela usa o microfone ou a voz do navegador, que não funcionam em plug-in: troque por Lumna.voice.listen e Lumna.voice.say (permissão voice) e, para a Emma responder, Lumna.emma.ask (permissão emma)");
+    }
+  });
+
   let seq = 0, calls = 0;
   const pending = new Map();
   addEventListener("message", (e) => {
     const d = e.data;
     if (e.source !== parent || !d) return;
     if (d.lumna === "theme") return theme(d.vars);
-    if (d.lumna !== "result") return;
     const p = pending.get(d.id);
     if (!p) return;
+    // Andamento de um pedido que ainda não terminou: volume da voz ou texto chegando.
+    if (d.lumna === "event") { try { p.on?.[d.name]?.(d.value); } catch (e) { problem(said(e)); } return; }
+    if (d.lumna !== "result") return;
     pending.delete(d.id);
     d.error ? p.reject(new Error(d.error)) : p.resolve(d.value);
   });
-  const ask = (method, params) => new Promise((resolve, reject) => {
+  const ask = (method, params, on) => new Promise((resolve, reject) => {
     const id = ++seq;
-    pending.set(id, { resolve, reject });
+    pending.set(id, { resolve, reject, on });
     post({ lumna: "call", id, method, params });
   });
 
   // Na conferência os dados são de mentira: nada do que a pessoa guardou é lido nem mudado.
   const fake = new Map();
   const copy = (v) => (v === undefined ? null : JSON.parse(JSON.stringify(v)));
-  async function pretend(method, p) {
+  async function pretend(method, p, on) {
     const need = method.split(".")[0];
     if (need !== "settings" && !can.includes(need)) {
       problem(`a tela usa ${method}, mas o manifesto não declara a permissão ${need}`);
@@ -53,9 +65,17 @@
     if (method === "storage.list") return [...fake.keys()];
     if (method === "storage.delete") return { ok: true, key: p.key, existed: fake.delete(p.key) };
     if (method === "notify") return null;
+    // Sem microfone, sem som e sem gastar com o modelo.
+    if (need === "voice" || need === "emma") {
+      if (method === "voice.status") return { hear: true, speak: true };
+      await new Promise((ok) => setTimeout(ok, 120));
+      if (method === "voice.listen") { on?.level?.(0.4); return "Teste"; }
+      if (method === "emma.ask") { on?.text?.("Resposta de teste."); return "Resposta de teste."; }
+      return null;
+    }
     return ask(method, p);
   }
-  const call = (method, params = {}) => { calls++; return check ? pretend(method, params) : ask(method, params); };
+  const call = (method, params = {}, on) => { calls++; return check ? pretend(method, params, on) : ask(method, params, on); };
   window.Lumna = {
     call,
     storage: {
@@ -65,6 +85,17 @@
     settings: () => call("settings.get"),
     http: (url) => call("http.get", { url }),
     notify: (title, body) => call("notify", { title, body }),
+    voice: {
+      status: () => call("voice.status"),
+      listen: ({ onLevel, silence } = {}) => call("voice.listen", { silence }, { level: onLevel }),
+      stop: () => call("voice.stop"),
+      say: (text) => call("voice.say", { text: String(text ?? "") }),
+      hush: () => call("voice.hush"),
+    },
+    emma: {
+      ask: (text, { speak = false, onText, about = "" } = {}) => call("emma.ask", { text: String(text ?? ""), speak: !!speak, about: String(about) }, { text: onText }),
+      stop: () => call("emma.stop"),
+    },
   };
   if (!check) return;
 

@@ -1656,3 +1656,32 @@ async fn personalidade_manda_no_jeito_de_falar() {
     assert!(s.find("siga o que ele escreveu").unwrap() < s.find("# Como você trabalha").unwrap());
     assert!(s.rfind("# Antes de cada resposta").unwrap() > s.rfind("# Esta é a conversa").unwrap());
 }
+
+/// A tela de um plug-in conversa com ela de verdade, sempre na mesma conversa, e só com a permissão declarada.
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_conversa_com_a_emma() {
+    let (url, bodies) = server(|n, _| claude(if n == 0 { "Oi, meu bem." } else { "Lembro sim." }, &[])).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup(&url);
+    let html = "<main class='screen'>x</main>";
+    app.call("plugin_create", json!({"manifest": plugin("voz", json!(["voice", "emma"]), json!([])), "html": html}));
+    app.call("plugin_create", json!({"manifest": plugin("mudo", json!(["storage"]), json!([])), "html": html}));
+    assert!(dispatch(&app.e, "plugin_ask", &json!({"id": "mudo", "text": "oi"})).unwrap_err().0.contains("emma"));
+    assert!(dispatch(&app.e, "plugin_voice", &json!({"id": "mudo"})).is_err());
+    assert_eq!(app.call("plugin_voice", json!({"id": "voz"})), json!({"hear": false, "speak": false}));
+    let mut convs = vec![];
+    for (text, reply) in [("oi", "Oi, meu bem."), ("lembra de mim?", "Lembro sim.")] {
+        let t = app.call("plugin_ask", json!({"id": "voz", "text": text, "spoken": true, "about": "Papo de bar"}));
+        let conv = t["conversation_id"].as_str().unwrap().to_string();
+        app.wait(&conv, t["id"].as_str().unwrap()).await;
+        assert_eq!(app.reply(t["id"].as_str().unwrap()), reply);
+        convs.push(conv);
+    }
+    assert_eq!(convs[0], convs[1]);
+    let b = bodies.lock().unwrap();
+    let system = b[0]["system"].to_string();
+    assert!(system.contains("É uma conversa falada") && system.contains("Papo de bar") && system.contains("Um chat de voz ao vivo é um plug-in"), "{system}");
+    assert!(b[0]["messages"].to_string().contains("Voz: desligada") && b[0]["messages"].to_string().contains("Água (voz)"));
+    assert!(b[1]["messages"].to_string().contains("Oi, meu bem."), "a conversa continua");
+}

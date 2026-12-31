@@ -164,6 +164,26 @@ else:
     wait('document.body.innerText.includes("Regar as plantas")&&document.body.innerText.includes("1 lembrete")'); rq('POST',S+'/frame',{'id':None})
     assert not js('return !!document.querySelector(".plugin-stage .preview-errors")'), 'o plug-in deu erro'
     shot('16-plugin'); click(el('[aria-label="Central"]')); wait('document.querySelector(".cards")'); print('plug-in na tela: ok')
+    # Ela cria um chat de voz, o app confere a tela, e nele a conversa vai e volta sem tocar em mais nada.
+    js('window.__TAURI_INTERNALS__.invoke("lumna",{cmd:"chat_create",args:{title:"Pedido"}}).then(m=>window.__TAURI_INTERNALS__.invoke("lumna",{cmd:"send",args:{conversation_id:m.conversation.id,text:"construa um chat live",profile_id:m.conversation.profile_id}}).then(()=>window.pedido=m.conversation.id))'); wait('window.pedido')
+    fim=lambda: rq('POST',S+'/execute/async',{'script':'const f=arguments[0];window.__TAURI_INTERNALS__.invoke("lumna",{cmd:"conversation_open",args:{id:window.pedido}}).then(d=>f([d.tasks[0].status,d.messages.at(-1).text]),e=>f([String(e),""]))','args':[]})
+    for _ in range(60):
+        r=fim()
+        if r[0]!='running': break
+        time.sleep(.5)
+    assert r==['done','Criei o plug-in Chat ao vivo, na Central.'], r
+    js('location.reload()'); time.sleep(1.5); wait('document.querySelector("[aria-label=Central]")'); click(el('[aria-label="Central"]')); wait('document.querySelector(".cards")')
+    # Voz de mentira: fala um segundo e meio, cala dois, e assim por diante.
+    js('const c=new AudioContext(),o=c.createOscillator(),g=c.createGain(),d=c.createMediaStreamDestination();g.gain.value=0;o.connect(g).connect(d);o.start();c.resume();for(let i=0;i<60;i++){g.gain.setValueAtTime(.8,c.currentTime+1+i*3.5);g.gain.setValueAtTime(0,c.currentTime+2.5+i*3.5)}window.som=[c,o,g,d];MediaDevices.prototype.getUserMedia=async()=>d.stream.clone()')
+    js('[...document.querySelectorAll(".central-open")].find(b=>b.innerText.includes("Chat ao vivo")).click()'); wait('document.querySelector(".plugin-frame")')
+    moldura=lambda f: rq('POST',S+'/frame',{'id':{'element-6066-11e4-a52e-4f735466cecf':f} if f else None})
+    moldura(el('.plugin-frame')); wait('document.querySelector("#go")'); click(el('#go')); wait('document.body.innerText.includes("Ouvindo")')
+    moldura(None); wait('document.querySelector(".mic-on")'); shot('16b-microfone'); moldura(el('.plugin-frame'))
+    wait('document.querySelectorAll(".eu").length>=2&&document.querySelectorAll(".ela").length>=2',40); t=js('return document.body.innerText')
+    assert 'tá me ouvindo?' in t and 'Tô te ouvindo ao vivo. Pode continuar!' in t, t
+    moldura(None); shot('16c-ao-vivo'); assert not js('return !!document.querySelector(".plugin-stage .preview-errors")'), 'o chat ao vivo deu erro'
+    # Sair da tela no meio fecha o microfone.
+    click(el('[aria-label="Central"]')); wait('document.querySelector(".cards")'); assert not js('return !!document.querySelector(".mic-on")'); print('chat de voz ao vivo: ok')
     # Editar a Central: a chave tira o cartão, e ele volta por ali mesmo.
     click(el('.banner-edit')); wait('document.querySelector(".card-editor")'); click(el('.toggle[aria-label="Notícias"]')); wait('document.querySelector(".toggle[aria-label=\'Notícias\']")?.ariaChecked=="false"'); shot('16-editar')
     click(el('.banner-edit')); wait('document.querySelector(".cards")&&![...document.querySelectorAll(".central-open")].some(b=>b.innerText.includes("Notícias"))'); print('editar a Central: ok')

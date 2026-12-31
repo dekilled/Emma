@@ -13,6 +13,9 @@ const ATTACHED_CHARS: usize = 60_000;
 const BASE_CHARS: usize = 60_000;
 const RECORD_CHARS: usize = 30_000;
 
+/// O que o app faz, para ela não negar o que existe. Um teste confere com as telas e com a ponte.
+pub const APP: &str = include_str!("app.md");
+
 const GUIDE: &str = r#"
 # Como você trabalha
 
@@ -93,7 +96,7 @@ pub fn system(personality: &str, profile: &Profile, project: &Project, front: bo
     } else if !profile.persona.trim().is_empty() {
         s.push_str(&format!("\n\n# Sua especialidade agora: {}\n\n{}", profile.name, profile.persona.trim()));
     }
-    s.push_str(&format!("\n{GUIDE}{role}\n\n{}\n\n# Projeto: {}", area(from, front), project.name));
+    s.push_str(&format!("\n{GUIDE}\n\n{APP}{role}\n\n{}\n\n# Projeto: {}", area(from, front), project.name));
     if !project.instructions.trim().is_empty() {
         s.push_str(&format!("\n\nInstruções do projeto:\n{}", project.instructions.trim()));
     }
@@ -230,9 +233,10 @@ fn memory(db: &Db, pid: &str, title: &str, c: &mut String) -> Result<()> {
     Ok(())
 }
 
-pub fn build(db: &Db, task: &Task, root: &Path) -> Result<Built> {
+/// `state` é o que está ligado no app agora.
+pub fn build(db: &Db, task: &Task, root: &Path, state: &str) -> Result<Built> {
     let pid = &task.project_id;
-    let mut c = format!("<contexto_do_app>\nAgora: {}\n", chrono::Local::now().format("%d/%m/%Y %H:%M"));
+    let mut c = format!("<contexto_do_app>\nAgora: {}\n{state}", chrono::Local::now().format("%d/%m/%Y %H:%M"));
     if task.area == "code" {
         c.push_str("\nEsta é a memória do workspace; você está no Code, que tem a própria, logo abaixo. O que você registrar aqui vai para a do Code.\n");
     }

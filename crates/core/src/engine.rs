@@ -416,9 +416,57 @@ impl Engine {
         if task.status == "queued" { Ok(()) } else { self.brief(task, root) }
     }
 
+    /// O que está ligado no app agora, para ela falar do que ele tem de verdade.
+    fn state_now(&self) -> Result<String> {
+        let v = crate::voice::state(self)?;
+        let who = |k: &str, can: &str| v[k]["name"].as_str().filter(|_| v[can] == true).map(String::from);
+        let voice = match (who("listening", "can_hear"), who("using", "can_speak")) {
+            (Some(h), Some(s)) => format!("ligada, ouve por {h} e fala por {s}"),
+            (Some(h), None) => format!("só ouve, por {h}; para falar, ele escolhe a voz em Configurações, Voz"),
+            (None, Some(s)) => format!("só fala, por {s}; para ouvir, ele escolhe quem ouve em Configurações, Voz"),
+            _ => "desligada até ele cadastrar um serviço de voz em Configurações, Voz".into(),
+        };
+        let on: Vec<_> = plugins::list(&self.plugins_dir)?.into_iter().filter(|p| p.enabled).map(|p| format!("{} ({})", p.manifest.name, p.manifest.id)).collect();
+        Ok(format!("App: Lumna {} no {}\nVoz: {voice}\nPlug-ins acesos: {}\n", env!("CARGO_PKG_VERSION"), std::env::consts::OS, if on.is_empty() { "nenhum".into() } else { on.join(", ") }))
+    }
+
+    /// A tela de um plug-in falando com ela. Cada plug-in tem a própria conversa no Chat,
+    /// com histórico, memória e ferramentas, como qualquer outra.
+    pub fn plugin_ask(self: &Arc<Self>, id: &str, text: &str, about: &str, spoken: bool) -> Result<Task> {
+        let p = plugins::allowed(&self.plugins_dir, id, "emma")?;
+        let key = format!("plugin_chat_{id}");
+        let old = self.db.setting(&key)?.and_then(|c| self.db.conversation(&c).ok()).and_then(|c| Some((self.db.project(&c.project_id).ok()?, c)));
+        let (project, conv) = match old {
+            Some(x) => x,
+            None => {
+                let x = self.create_chat(&p.manifest.name)?;
+                self.db.set_setting(&key, &x.1.id)?;
+                x
+            }
+        };
+        if self.db.tasks(&project.id, 20)?.iter().any(|t| t.conversation_id == conv.id && t.parent_id.is_none() && t.status == "running") {
+            return err("A Emma ainda está respondendo a mensagem anterior.");
+        }
+        // Virou projeto: as instruções passam a ser as dele.
+        if project.kind == "chat" {
+            let mut how = format!("Ele fala com você pela tela do plug-in \"{}\", não pelo chat.", p.manifest.name);
+            if spoken {
+                how.push_str(" É uma conversa falada: a sua resposta sai em voz alta. Responda como numa ligação, em uma a três frases curtas, sem lista, marcação, link nem emoji. Só se alongue se ele pedir. O que ele diz vem de transcrição e pode ter palavra trocada: siga pelo sentido.");
+            }
+            let about: String = about.trim().chars().take(4000).collect();
+            if !about.is_empty() {
+                how.push_str(&format!("\n\nO que a tela diz sobre esta conversa:\n{about}"));
+            }
+            if how != project.instructions {
+                self.db.save_project(&project.id, &project.name, &how, &project.folder)?;
+            }
+        }
+        self.start(Start { conversation_id: &conv.id, text, files: &[], profile_id: &conv.profile_id })
+    }
+
     /// Monta e guarda o que o modelo recebe no começo da tarefa.
     fn brief(&self, task: &Task, root: &Path) -> Result<()> {
-        let mut built = context::build(&self.db, task, root)?;
+        let mut built = context::build(&self.db, task, root, &self.state_now()?)?;
         for m in &mut built.messages {
             if let Msg::User { blocks, .. } = m {
                 for b in blocks {

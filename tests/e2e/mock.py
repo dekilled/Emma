@@ -1,5 +1,5 @@
 """Provedor simulado no formato da Anthropic, só para os testes de tela."""
-import io, json, math, struct, time, wave
+import io, json, math, os, struct, time, wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 def ev(t, **k): return f"event: {t}\ndata: {json.dumps({'type':t,**k})}\n\n"
 U=dict(input_tokens=900,cache_creation_input_tokens=2000,cache_read_input_tokens=1500,output_tokens=1)
@@ -31,7 +31,11 @@ class H(BaseHTTPRequestHandler):
         text,tools='',[]
         front='start_work' in json.dumps(b['tools'])
         ask=last.split('</contexto_do_app>')[-1]
-        if 'tool_result' in last: text='Capítulo 1 pronto em `capitulos/01.md`, com a Lívia já na ficha.\n\nO próximo é a chegada ao farol. Bora?'
+        # O plug-in que ela faria: um chat de voz ao vivo, com a ponte do app.
+        if 'chat live' in ask: tools=[('plugin_create',dict(manifest=dict(id='chat-ao-vivo',name='Chat ao vivo',icon='🎙️',description='Conversa falada com a Emma',permissions=['voice','emma']),html=open(os.path.join(os.path.dirname(os.path.abspath(__file__)),'chat-ao-vivo.html')).read()))]
+        elif 'tool_result' in last and 'chat-ao-vivo' in json.dumps(b['messages'][-2]): text='Criei o plug-in Chat ao vivo, na Central.' if 'corrija' not in last.lower() and 'deu errado' not in last else 'DEFEITO '+last[:900]
+        elif 'plug-in \\"Chat ao vivo' in json.dumps(b['system'],ensure_ascii=False): text='Tô te ouvindo ao vivo. Pode continuar!' if 'conversa falada' in json.dumps(b['system']) else 'faltou avisar que é falada'
+        elif 'tool_result' in last: text='Capítulo 1 pronto em `capitulos/01.md`, com a Lívia já na ficha.\n\nO próximo é a chegada ao farol. Bora?'
         elif 'tá me ouvindo' in ask: text='Ouvi direitinho! Pode falar.'
         elif '"type": "image"' in last: text='Vi a imagem: um quadrado verde.'
         elif 'onde paramos' in last.split('</contexto_do_app>')[-1]:

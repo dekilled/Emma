@@ -1,0 +1,48 @@
+<style>
+  #lua{width:120px;height:120px;border-radius:50%;margin:10px auto;background:var(--accent);transform:scale(calc(1 + var(--v,0) * .35));transition:transform .1s}
+  .eu,.ela{padding:12px 15px;border-radius:18px;max-width:85%}
+  .eu{justify-self:end;background:var(--accent);color:var(--on-moon)}
+  .ela{background:var(--card);border:1px solid var(--card-line)}
+</style>
+<main class="screen">
+  <header class="hero"><span class="hero-icon">🎙️</span><div><h1>Chat ao vivo</h1><p class="dim">Fale, e a Emma responde em voz alta.</p></div></header>
+  <section class="panel" style="text-align:center">
+    <div id="lua"></div>
+    <p id="estado" role="status">Toque em Começar e fale.</p>
+    <button class="primary big" id="go">Começar</button>
+    <button id="cala" hidden>Interromper</button>
+  </section>
+  <section id="conversa" style="display:grid;gap:10px"><div class="empty" id="vazio">Nossa conversa aparece aqui.</div></section>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  let ativo = false;
+  const estado = (t) => { $("estado").textContent = t; };
+  const nivel = (v) => $("lua").style.setProperty("--v", v);
+  function bolha(quem, texto) {
+    $("vazio").hidden = true;
+    const b = document.createElement("div");
+    b.className = quem; b.textContent = texto;
+    $("conversa").append(b);
+    return b;
+  }
+  function parar(t) { ativo = false; $("go").textContent = "Começar"; $("cala").hidden = true; nivel(0); estado(t); }
+  $("cala").onclick = () => Lumna.voice.hush();
+  $("go").onclick = async () => {
+    if (ativo) { parar("Encerrada."); Lumna.voice.hush(); Lumna.emma.stop(); return; }
+    ativo = true; $("go").textContent = "Encerrar";
+    try {
+      while (ativo) {
+        estado("Ouvindo");
+        const fala = await Lumna.voice.listen({ onLevel: nivel });
+        if (!ativo) break;
+        if (!fala) continue;
+        bolha("eu", fala);
+        estado("Pensando"); $("cala").hidden = false;
+        const dela = bolha("ela", "…");
+        await Lumna.emma.ask(fala, { speak: true, onText: (t) => { dela.textContent = t; estado("Falando"); } });
+        $("cala").hidden = true;
+      }
+    } catch (e) { parar(e.message); }
+  };
+</script>

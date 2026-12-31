@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
-pub const PERMISSIONS: [&str; 3] = ["storage", "http", "notify"];
+pub const PERMISSIONS: [&str; 5] = ["storage", "http", "notify", "voice", "emma"];
 const MAX_HTML: usize = 512 * 1024;
 const MAX_MANIFEST: usize = 64 * 1024;
 const MAX_DATA: usize = 1024 * 1024;
@@ -362,6 +362,13 @@ pub fn quality_notes(html: &str) -> Vec<String> {
             || low.contains(&format!(" {name} "))
     };
     let mut notes = vec![];
+    // Dentro da moldura isolada o navegador nega estes; o caminho é a ponte.
+    if ["speechrecognition", "getusermedia", "mediarecorder", "speechsynthesis"].iter().any(|x| low.contains(x)) {
+        notes.push("a tela tenta usar o microfone ou a voz do navegador, que não funcionam aqui: use Lumna.voice.listen e Lumna.voice.say, com a permissão voice".into());
+    }
+    if ["localstorage", "sessionstorage", "indexeddb"].iter().any(|x| low.contains(x)) {
+        notes.push("localStorage, sessionStorage e IndexedDB não existem na tela: guarde com Lumna.storage, com a permissão storage".into());
+    }
     if !has_class("screen") {
         notes.push("a tela não usa a estrutura de tela cheia do tema (.screen); sem ela o plug-in vira um retângulo solto".into());
     }
@@ -476,6 +483,16 @@ fn need(p: &Plugin, perm: &str) -> Result<()> {
     } else {
         err(format!("O plug-in \"{}\" não tem a permissão {perm}. Ela é declarada no manifesto.", p.manifest.name))
     }
+}
+
+/// O plug-in está aceso e declarou a permissão.
+pub fn allowed(root: &Path, id: &str, perm: &str) -> Result<Plugin> {
+    let p = get(root, id)?;
+    if !p.enabled {
+        return err(format!("O plug-in \"{}\" está desativado.", p.manifest.name));
+    }
+    need(&p, perm)?;
+    Ok(p)
 }
 
 pub fn storage(root: &Path, id: &str, op: &str, key: &str, value: Option<Value>) -> Result<Value> {
@@ -718,6 +735,28 @@ fn seeds() -> Vec<(Manifest, &'static str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A lista que a Emma lê acompanha o app: seção nova, permissão nova ou função nova da ponte
+    /// sem explicação para ela para aqui.
+    #[test]
+    fn a_emma_conhece_o_app() {
+        let app = crate::context::APP;
+        let screens = include_str!("../../../src/Settings.tsx");
+        let names: Vec<_> = screens.lines().filter(|l| l.contains("{ key: \"") && l.contains("hint:")).map(|l| l.split("name: \"").nth(1).unwrap().split('"').next().unwrap()).collect();
+        assert!(names.len() >= 7, "{names:?}");
+        for n in names {
+            assert!(app.contains(n), "app.md não fala da seção {n}");
+        }
+        let defs = crate::tools::defs(true, "chat", false, &[], &[]);
+        let create = defs.iter().find(|t| t.name == "plugin_create").unwrap();
+        let text = format!("{} {}", create.description, create.schema);
+        for p in PERMISSIONS {
+            assert!(text.contains(p), "falta a permissão {p}");
+        }
+        for m in include_str!("plugin.js").split("call(\"").skip(1).map(|x| x.split('"').next().unwrap()).filter(|m| m.contains('.') && *m != "settings.get" && *m != "http.get") {
+            assert!(text.contains(m), "falta {m} na explicação da ponte");
+        }
+    }
 
     fn manifest() -> Manifest {
         serde_json::from_value(json!({

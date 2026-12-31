@@ -1,7 +1,8 @@
-import { Download, MessageCircle, Pencil, Plus, Puzzle, Trash2, Upload } from "lucide-react";
+import { Download, MessageCircle, Mic, Pencil, Plus, Puzzle, Trash2, Upload } from "lucide-react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { RefObject, useCallback, useEffect, useRef, useState } from "react";
-import { call, notifyUser, onEvent, Plugin, PluginCheck } from "./api";
+import { call, ConversationData, notifyUser, onEvent, Plugin, PluginCheck, Task } from "./api";
+import { hush, listen, say, speaker, unlisten } from "./voice";
 import { Confirm } from "./ui";
 
 export function usePlugins(onError: (e: unknown) => void) {
@@ -11,7 +12,7 @@ export function usePlugins(onError: (e: unknown) => void) {
   return { plugins, reload };
 }
 
-const PERM: Record<string, string> = { storage: "guardar dados próprios", http: "acessar a internet", notify: "mandar notificação" };
+const PERM: Record<string, string> = { storage: "guardar dados próprios", http: "acessar a internet", notify: "mandar notificação", voice: "usar o microfone e a voz", emma: "conversar com a Emma por você" };
 export const permText = (p: Plugin) =>
   p.manifest.permissions.length ? p.manifest.permissions.map((x) => PERM[x] ?? x).join(", ") : "nenhuma permissão";
 
@@ -29,11 +30,78 @@ const address = (id: string, check = false) =>
 
 type FromPlugin = { lumna?: string; id?: number; method?: string; params?: object; text?: string } & Partial<PluginCheck>;
 
+type Params = { text?: string; speak?: boolean; about?: string; silence?: number };
+type Tell = (name: "level" | "text", value: unknown) => void;
+/** Voz e conversa com a Emma, que passam pela tela do app. `mic` conta quando o microfone abre e fecha. */
+function live(id: string, mic: (on: boolean) => void) {
+  let task: string | undefined, gone = false;
+  const can = async (what: "hear" | "speak") => {
+    const v = await call<{ hear: boolean; speak: boolean }>("plugin_voice", { id });
+    if (!v[what]) throw what === "hear" ? "Falta um serviço que ouça. Escolha em Configurações, Voz." : "Falta escolher a voz da Emma em Configurações, Voz.";
+    if (gone) throw "A tela foi fechada.";
+  };
+  async function ask({ text = "", speak = false, about = "" }: Params, tell: Tell) {
+    if (speak) await can("speak");
+    const voice = speak ? speaker(`plugin:${id}`) : undefined;
+    const seen = new Map<string, string>();
+    let mine = "", done: (t: Task) => void = () => {};
+    const end = new Promise<Task>((ok) => { done = ok; });
+    const ended = new Map<string, Task>();
+    const show = (t: string) => { if (gone) return; tell("text", t); voice?.text(t); };
+    const off = await onEvent((e) => {
+      if (e.type === "delta" || e.type === "replace") {
+        const all = e.type === "delta" ? (seen.get(e.task_id) ?? "") + e.text : e.text;
+        seen.set(e.task_id, all);
+        if (e.task_id === mine) show(all);
+      } else if (e.type === "task" && e.task.status !== "running" && e.task.status !== "queued") {
+        ended.set(e.task.id, e.task);
+        if (e.task.id === mine) done(e.task);
+      }
+    });
+    try {
+      // O primeiro evento pode chegar antes desta resposta; por isso tudo é anotado desde já.
+      const t = await call<Task>("plugin_ask", { id, text, about, spoken: speak });
+      mine = task = t.id;
+      if (seen.get(mine)) show(seen.get(mine)!);
+      const last = ended.get(mine) ?? (await end);
+      if (last.status === "stopped") { voice && hush(); return seen.get(mine) ?? ""; }
+      if (last.status !== "done") throw last.error || "A Emma não conseguiu responder.";
+      const talk = await call<ConversationData>("conversation_open", { id: t.conversation_id });
+      const reply = talk.messages.find((m) => m.role === "assistant" && m.task_id === mine)?.text ?? "";
+      if (!gone) { tell("text", reply); await voice?.end(reply); }
+      return reply;
+    } catch (e) {
+      if (voice) hush();
+      throw e;
+    } finally {
+      off();
+      if (task === mine) task = undefined;
+    }
+  }
+  const run: Record<string, (p: Params, tell: Tell) => unknown> = {
+    "voice.status": () => call("plugin_voice", { id }),
+    "voice.listen": async (p, tell) => {
+      await can("hear");
+      mic(true);
+      try {
+        return await listen((v) => tell("level", v), Math.min(5, Math.max(0.6, Number(p.silence) || 1.2)));
+      } finally { mic(false); }
+    },
+    "voice.stop": () => unlisten(true),
+    "voice.say": async (p) => { await can("speak"); await say(`plugin:${id}`, p.text ?? ""); },
+    "voice.hush": () => { unlisten(); hush(); },
+    "emma.ask": ask,
+    "emma.stop": async () => { hush(); if (task) await call("task_stop", { id: task }); },
+  };
+  return { run, close: () => { gone = true; unlisten(); hush(); } };
+}
+
 /** Liga a moldura do plug-in ao app. A permissão é conferida do outro lado, no Rust. */
-function useBridge(id: string, frame: RefObject<HTMLIFrameElement | null>, on: (d: FromPlugin) => void) {
+function useBridge(id: string, frame: RefObject<HTMLIFrameElement | null>, on: (d: FromPlugin) => void, mic: (on: boolean) => void = () => {}) {
   const heard = useRef(on);
   heard.current = on;
   useEffect(() => {
+    const app = live(id, mic);
     const onMessage = async (e: MessageEvent) => {
       if (!frame.current || e.source !== frame.current.contentWindow) return;
       const d = e.data as FromPlugin;
@@ -41,6 +109,11 @@ function useBridge(id: string, frame: RefObject<HTMLIFrameElement | null>, on: (
       const reply = (value: unknown, error?: string) =>
         frame.current?.contentWindow?.postMessage({ lumna: "result", id: d.id, value, error }, "*");
       try {
+        const own = Object.hasOwn(app.run, d.method) && app.run[d.method];
+        if (own) {
+          const tell: Tell = (name, value) => frame.current?.contentWindow?.postMessage({ lumna: "event", id: d.id, name, value }, "*");
+          return reply((await own((d.params ?? {}) as Params, tell)) ?? null);
+        }
         const value = await call<unknown>("plugin_bridge", { id, method: d.method, params: d.params ?? {} });
         const note = (value as { notify?: { title: string; body: string } })?.notify;
         if (note) notifyUser(note.title, note.body);
@@ -50,7 +123,7 @@ function useBridge(id: string, frame: RefObject<HTMLIFrameElement | null>, on: (
       }
     };
     addEventListener("message", onMessage);
-    return () => removeEventListener("message", onMessage);
+    return () => { removeEventListener("message", onMessage); app.close(); };
   }, [id, frame]);
 }
 
@@ -59,13 +132,16 @@ export function PluginScreen({ plugin, onFix }: { plugin: Plugin; onFix: (text: 
   const frame = useRef<HTMLIFrameElement>(null);
   const [src] = useState(() => address(id));
   const [problems, setProblems] = useState<string[]>([]);
+  const [mic, setMic] = useState(false);
   useBridge(id, frame, (d) => {
     const text = d.text;
     if (d.lumna === "problem" && text) setProblems((p) => (p.includes(text) || p.length >= 5 ? p : [...p, text]));
-  });
+  }, setMic);
   return (
     <div className="plugin-stage">
       <iframe ref={frame} className="plugin-frame" title={name} sandbox="allow-scripts allow-forms allow-modals" src={src} />
+      {/* Quem avisa que o microfone abriu é o app, não o plug-in. */}
+      {mic && <button className="mic-on" aria-label="Microfone aberto. Fechar" title="Microfone aberto. Toque para fechar" onClick={() => unlisten()}><Mic /></button>}
       {problems.length > 0 && (
         <div className="preview-errors" role="alert">
           <ul>{problems.map((p) => <li key={p}>{p}</li>)}</ul>
