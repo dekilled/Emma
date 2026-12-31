@@ -10,6 +10,7 @@ use std::path::Path;
 
 const READ_CHARS: usize = 60_000;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct ToolDef {
     pub name: String,
     pub description: String,
@@ -220,10 +221,10 @@ pub fn target_of(input: &Value) -> String {
 fn plugin_defs(installed: &[plugins::Plugin]) -> Vec<ToolDef> {
     let s = |d: &str| json!({"type": "string", "description": d});
     let obj = |props: Value, req: Value| json!({"type": "object", "properties": props, "required": req, "additionalProperties": false});
-    let manifest = json!({"type": "object", "description": "Manifesto: id (slug), name, description, icon (emoji), version, permissions (storage/http/notify), settings [{key,label,kind,default}], tools [{name,description,input_schema,action:{kind: storage_get|storage_set|storage_append|storage_delete|http_get|notify, key?, url? com {{settings.x}}/{{input.x}}, title?, body?}}]. Cada ação exige a permissão correspondente declarada."});
+    let manifest = json!({"type": "object", "description": "Manifesto: id (slug), name, description, icon (emoji), version, permissions (storage/http/notify/voice/emma), settings [{key,label,kind,default}], tools [{name,description,input_schema,action:{kind: storage_get|storage_set|storage_append|storage_delete|http_get|notify, key?, url? com {{settings.x}}/{{input.x}}, title?, body?}}]. Cada ação exige a permissão correspondente declarada."});
     let mut all = vec![
         ToolDef { name: "plugin_list".into(), description: "Lista os plug-ins instalados, ativos ou não, com permissões e ferramentas.".into(), schema: obj(json!({}), json!([])) },
-        ToolDef { name: "plugin_create".into(), description: "Cria um plug-in novo para ele: manifesto + HTML único da tela. A UI roda isolada em tela cheia, transparente sobre o papel de parede, e recebe o tema do app (variáveis CSS --bg, --card, --text, --dim, --accent, --line) e a ponte window.Lumna: storage.get/set/list/delete, settings(), http(url), notify(titulo, texto) — cada um só com a permissão declarada. Monte a tela com as classes do tema (.screen, .hero, .panel, .rows, .chips, .empty, botão .primary): texto solto sem estrutura é entregue de volta com apontamentos para corrigir. Depois de criar, leia de volta com plugin_read antes de responder, e só diga que criou com o recibo desta ferramenta.".into(),
+        ToolDef { name: "plugin_create".into(), description: "Cria um plug-in novo para ele: manifesto + HTML único da tela, com <style> e <script> embutidos. A tela abre cheia, transparente sobre o papel de parede, isolada: nada de fora carrega (biblioteca, CDN, fonte) e localStorage não existe. A ponte é window.Lumna, tudo assíncrono: storage.get(chave) devolve o valor ou null, storage.set(chave, valor), storage.list(), storage.delete(chave), settings(), http(url) devolve {status, body} com body em texto, notify(titulo, texto). Com a permissão voice: voice.listen({onLevel, silence}) abre o microfone do app, espera ele parar de falar e devolve o texto, ou \"\" se ele não disse nada; voice.stop() encerra a escuta já; voice.say(texto) fala com a sua voz e termina quando a fala acaba; voice.hush() cala e fecha o microfone; voice.status() devolve {hear, speak}. Com a permissão emma: emma.ask(texto, {speak, onText, about}) manda para você, na conversa própria do plug-in, e devolve a sua resposta; speak: true já vai falando enquanto você escreve e só devolve quando a fala termina, onText(textoAteAgora) mostra na tela, about explica o papel da conversa; emma.stop() interrompe. Chat ao vivo é um laço depois do toque em Começar: while (ativo) { const fala = await Lumna.voice.listen({onLevel}); if (!ativo) break; if (!fala) continue; mostrar(fala); await Lumna.emma.ask(fala, {speak: true, onText}); }, com botão para interromper (hush) e para encerrar, estado visível (ouvindo, pensando, falando), try/catch que mostra o erro e para o laço. Nunca peça para ele colar a sua resposta. A tela não usa SpeechRecognition, speechSynthesis nem getUserMedia. Peça só as permissões que a tela usa. Trate a falha de internet na própria tela. Uma ferramenta storage_append guarda o input inteiro como item da lista: a tela precisa ler o mesmo formato. Visual pelo tema: .screen por fora, .hero com .hero-icon, h1 e uma frase, conteúdo em .panel, listas em .rows, filtros em .chips, botão principal .primary, estado vazio em .empty, cores só das variáveis --bg, --card, --text, --dim, --accent, --line. Em três segundos ele precisa entender o que é e o que fazer, no celular. O app testa a tela tocando em cada botão e responde com o que deu errado: corrija com plugin_update até passar.".into(),
             schema: obj(json!({"manifest": manifest, "html": s("HTML completo da tela do plug-in, com <style> e <script> embutidos")}), json!(["manifest", "html"])) },
         ToolDef { name: "plugin_read".into(), description: "Lê o manifesto e o HTML de um plug-in, para revisar ou atualizar.".into(),
             schema: obj(json!({"id": s("Id do plug-in")}), json!(["id"])) },
@@ -238,9 +239,15 @@ fn plugin_defs(installed: &[plugins::Plugin]) -> Vec<ToolDef> {
     ];
     for p in installed.iter().filter(|p| p.enabled) {
         for t in &p.manifest.tools {
+            let name = plugins::tool_id(&p.manifest.id, &t.name);
+            // Plug-in instalado antes da conferência pode ter descrição quebrada: fica de fora daqui,
+            // para não derrubar a conversa, e continua acessível por plugin_call.
+            if name.len() > plugins::TOOL_NAME_MAX || plugins::schema_problem(&t.input_schema).is_some() {
+                continue;
+            }
             let schema = if t.input_schema.is_object() { t.input_schema.clone() } else { obj(json!({}), json!([])) };
             all.push(ToolDef {
-                name: format!("plugin_{}_{}", p.manifest.id, t.name),
+                name,
                 description: format!("[Plug-in {}] {}", p.manifest.name, t.description),
                 schema,
             });
@@ -274,9 +281,9 @@ fn run_plugin(env: &Env, call: &Call) -> Option<Result<Outcome>> {
             let p = plugins::create(root, &m, html)?;
             let notes = plugins::quality_notes(html);
             let review = if notes.is_empty() {
-                "A tela passou na revisão de estrutura do tema. Agora leia de volta com plugin_read para conferir o que ficou gravado antes de responder.".to_string()
+                "A tela segue a estrutura do tema.".to_string()
             } else {
-                format!("Antes de responder, corrija estes apontamentos de qualidade com plugin_update, mandando a tela inteira de novo: {}. Depois leia de volta com plugin_read.", notes.join("; "))
+                format!("Antes de responder, corrija estes apontamentos de qualidade com plugin_update, mandando a tela inteira de novo: {}.", notes.join("; "))
             };
             plugin_outcome(p.manifest.id.clone(),
                 format!("Plug-in criado e conferido no disco: {} ({})", p.manifest.name, p.manifest.id),
@@ -299,7 +306,7 @@ fn run_plugin(env: &Env, call: &Call) -> Option<Result<Outcome>> {
             let html_now = std::fs::read_to_string(root.join(&id).join("index.html")).unwrap_or_default();
             let notes = plugins::quality_notes(&html_now);
             let review = if notes.is_empty() {
-                "A tela passou na revisão de estrutura do tema. Leia de volta com plugin_read antes de responder.".to_string()
+                "A tela segue a estrutura do tema.".to_string()
             } else {
                 format!("Ainda há apontamentos de qualidade para corrigir com outra atualização: {}.", notes.join("; "))
             };
@@ -345,7 +352,7 @@ fn plugin_error_hint(tool: &str, error: &str) -> String {
     let fix = if error.contains("Já existe um plug-in") {
         "Se é o mesmo plug-in, atualize ele com plugin_update em vez de criar outro; se é um novo de verdade, escolha outro id."
     } else if error.contains("permissão") || error.contains("declara") {
-        "Declare no manifesto exatamente as permissões que a tela e as ferramentas usam (storage, http, notify) e tente de novo."
+        "Declare no manifesto exatamente as permissões que a tela e as ferramentas usam (storage, http, notify, voice, emma) e tente de novo."
     } else if error.contains("slug") || error.contains("inválido") || error.contains("Inválid") {
         "Confira os nomes: id do plug-in em letras minúsculas, números e hífen; ferramenta e configuração em letras minúsculas, números e underline."
     } else if error.contains("Não existe plug-in") {
@@ -429,6 +436,12 @@ pub fn run(env: &mut Env, call: &Call) -> Result<Outcome> {
             } else {
                 i.content
             };
+            if existed && files::read_text(env.root, &i.path).is_ok_and(|old| old == full) {
+                if let Some(b) = i.base {
+                    env.db.set_base_file(env.project_id, &norm(&i.path), b)?;
+                }
+                return same(&i.path);
+            }
             let n = files::write_bytes(env.root, &i.path, full.as_bytes())?;
             if let Some(b) = i.base {
                 env.db.set_base_file(env.project_id, &norm(&i.path), b)?;
@@ -456,6 +469,9 @@ pub fn run(env: &mut Env, call: &Call) -> Result<Outcome> {
             let hits = if i.old_text.is_empty() { 0 } else { text.matches(&i.old_text).count() };
             if hits != 1 {
                 return err(format!("O trecho aparece {hits} vezes em \"{}\". Precisa aparecer exatamente uma. Nada foi alterado.", i.path));
+            }
+            if i.old_text == i.new_text {
+                return same(&i.path);
             }
             let n = files::write_bytes(env.root, &i.path, text.replacen(&i.old_text, &i.new_text, 1).as_bytes())?;
             let detail = format!("Editado: {n} bytes, conferido no disco");
@@ -677,6 +693,11 @@ pub fn workspace(db: &Db, name: &str) -> Result<Project> {
 
 pub fn norm(path: &str) -> String {
     path.trim().replace('\\', "/").trim_start_matches("./").to_string()
+}
+
+/// Gravar o mesmo conteúdo não é trabalho feito, e não vira recibo.
+fn same<T>(path: &str) -> Result<T> {
+    err(format!("{}: \"{path}\" já estava exatamente assim. Se era para mudar, grave o conteúdo novo; se já estava certo, diga que não precisou mexer.", crate::ledger::SAME))
 }
 
 fn not_mirror(path: &str) -> Result<()> {

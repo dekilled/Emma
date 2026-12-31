@@ -29,6 +29,8 @@ Agente pessoal que roda dentro do app, no Android, no Windows e no Linux. Só o 
 
 ### Quando a IA diz que fez e não fez
 
+O que decide não é a palavra que ela usou, é o que mudou: se o pedido era de mexer em algo e o conteúdo dos arquivos continua igual, a resposta volta. App web que ela faz, o próprio app abre escondido, toca nos botões e devolve o erro. História colada na conversa vai para `Textos/`. Se ela insiste, a frase falsa sai da tela e o app começa o trabalho ou diz o que não foi feito. As regras e os limites estão em [docs/recibos.md](docs/recibos.md).
+
 O app confere cada resposta contra o registro das ferramentas e contra o disco. Se ela diz que gravou e nada foi gravado, o texto é descartado e ela precisa fazer ou se corrigir. Se insistir, aparece um aviso. A conferência é específica: atualizar a memória não prova que um capítulo foi escrito, gravar um arquivo não prova os outros, e dizer que leu, atualizou fichas, testou ou commitou também precisa do recibo correspondente. Quando o trabalho começa com uma lista de arquivos esperados, cada arquivo precisa ter sido gravado naquela tarefa e continuar presente e não vazio antes de o aviso de pronto ser aceito. Se gravar arquivos sem atualizar a memória, o app cobra a atualização. Arquivos marcados com o alfinete acompanham toda tarefa e, se forem grandes demais, precisam ser lidos antes de qualquer escrita.
 
 Ao trocar de área pelos pontinhos, um aviso diz onde a conversa ficou e tem um botão Voltar.
@@ -41,11 +43,17 @@ Mini-apps dentro do Lumna. Os ativos moram na Central, ao lado das funcionalidad
 
 Plug-in apagado continua visível e esmaecido na Central, mas não abre e some das ferramentas da Emma; reacende pelo lápis da Central ou na página Plug-ins. As ferramentas declaradas por plug-ins ativos entram no catálogo dela como `plugin_<id>_<nome>` (também dá para chamar com `plugin_call`), e toda chamada fica registrada como ação.
 
-A tela do plug-in roda isolada em tela cheia (iframe sandbox transparente sobre o papel de parede, sem acesso ao app, às chaves ou aos seus arquivos) e recebe o tema: variáveis CSS `--bg`, `--card`, `--raise`, `--line`, `--text`, `--dim`, `--accent`, `--on-moon`, `--font`, mais classes prontas (`.screen`, `.hero`, `.panel`, `.rows`, `.chips`, `.empty`) para já nascer no visual do app. A ponte é `window.Lumna`, mediada por permissão declarada no manifesto:
+A tela do plug-in roda isolada em tela cheia (iframe sandbox transparente sobre o papel de parede, sem acesso ao app, às chaves ou aos seus arquivos) e recebe o tema: variáveis CSS `--bg`, `--card`, `--raise`, `--line`, `--text`, `--dim`, `--accent`, `--on-moon`, `--font`, mais classes prontas (`.screen`, `.hero`, `.panel`, `.rows`, `.chips`, `.empty`) para já nascer no visual do app. A ponte é `window.Lumna`, mediada por permissão declarada no manifesto. O microfone e a voz do navegador não funcionam na moldura; se o código tentar usar, o app avisa e oferece pedir a correção.
+
+A lista do que o app faz, que a Emma lê em toda conversa, fica em `crates/core/src/app.md`; função nova entra lá também.
+
+Ponte:
 
 - `storage` — `Lumna.storage.get/set/list/delete`: dados próprios do plug-in (até 1 MB).
 - `http` — `Lumna.http(url)`: GET pelo lado nativo (sem CORS), só http/https público, resposta até 2 MB.
 - `notify` — `Lumna.notify(titulo, texto)`: notificação do sistema.
+- `voice` — `Lumna.voice.listen({onLevel, silence})` abre o microfone pelo app, espera a pessoa parar de falar e devolve o texto; `say(texto)` fala com a voz da Emma; `stop()`, `hush()` e `status()`. O app mostra um botão vermelho enquanto o microfone está aberto e fecha tudo ao sair da tela.
+- `emma` — `Lumna.emma.ask(texto, {speak, onText, about})` conversa com a Emma numa conversa própria do plug-in, que aparece no Chat; com `speak`, ela já vai falando enquanto escreve. `emma.stop()` interrompe. Usa o modelo configurado, então conta no gasto.
 - `Lumna.settings()`: as configurações atuais (não precisa de permissão).
 
 Manifesto (exemplo completo):

@@ -1,11 +1,11 @@
-import { open, save } from "@tauri-apps/plugin-dialog";
-import { readFile, writeFile } from "@tauri-apps/plugin-fs";
+import { save } from "@tauri-apps/plugin-dialog";
+import { writeFile } from "@tauri-apps/plugin-fs";
 import { ArrowLeft, Download, EllipsisVertical, File, FilePlus, FileUp, Folder, FolderPlus, Pin } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { askFiles, call, filesHidden, Project, ProjectData } from "./api";
-import { Confirm, Prompt, useBack } from "./ui";
+import { bytesOf, Confirm, pickFiles, Prompt, useBack } from "./ui";
 
 type Props = { onPreview: (path: string) => void; project: Project; data: ProjectData; reload: () => Promise<void>; onError: (e: unknown) => void };
 type Opened = { path: string; text: string; saved: string };
@@ -133,8 +133,7 @@ export default function Files({ project, data, reload, onError, onPreview }: Pro
     call<string>("file_read", { project_id: project.id, path }).then((text) => setFile({ path, text, saved: text })).catch(onError);
 
   async function importar() {
-    const got = await open({ multiple: true });
-    for (const f of [got ?? []].flat()) await call("file_import", { project_id: project.id, path: join(dir, pickedName(f)), base64: toB64(await readFile(f)) });
+    for (const f of await pickFiles({ max: 40, multiple: true })) await call("file_import", { project_id: project.id, path: join(dir, f.name), base64: toB64(await bytesOf(f)) });
     await reload();
   }
 

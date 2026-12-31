@@ -33,7 +33,8 @@ function wav(parts: Float32Array[], from: number) {
   return new Uint8Array(v.buffer);
 }
 
-export type Recording = { stop: () => Uint8Array; cancel: () => void };
+/** `stop` devolve o áudio, a partir do segundo pedido. */
+export type Recording = { stop: (from?: number) => Uint8Array; cancel: () => void };
 
 /** Grava pelo microfone. `onLevel` recebe o volume de 0 a 1 e os segundos já gravados. */
 export async function record(onLevel: (level: number, secs: number) => void): Promise<Recording> {
@@ -64,7 +65,7 @@ export async function record(onLevel: (level: number, secs: number) => void): Pr
     tap.disconnect();
     mic.getTracks().forEach((t) => t.stop());
   };
-  return { cancel, stop: () => { cancel(); return wav(parts, audio.sampleRate); } };
+  return { cancel, stop: (from = 0) => { cancel(); return wav(parts.slice(Math.floor((from * audio.sampleRate) / 4096)), audio.sampleRate); } };
 }
 
 export const hear = (w: Uint8Array) => call<string>("hear", { base64: toB64(w) });
@@ -96,35 +97,115 @@ export function hush() {
   playing = undefined;
   tell({});
 }
-/** Fala um texto. Outro pedido, ou `hush`, interrompe este. */
-export async function say(id: string, text: string) {
+/** Fala um texto que ainda está chegando, frase por frase. Outro pedido, ou `hush`, interrompe este. */
+export function speaker(id: string) {
   hush();
   const mine = turn, audio = wake();
   tell({ id, loading: true });
+  const queue: Promise<AudioBuffer>[] = [];
+  let used = "", ended = false, more = () => {}, cut = () => {}, failed: unknown;
   const load = async (t: string) => {
     const r = await call<{ base64: string }>("speak", { text: t });
     return audio.decodeAudioData(Uint8Array.from(atob(r.base64), (c) => c.charCodeAt(0)).buffer);
   };
-  try {
-    const all = pieces(plain(text));
-    let next = all.length ? load(all[0]) : undefined;
-    for (let i = 0; next; i++) {
-      const sound = await next;
-      if (mine !== turn) return;
-      next = i + 1 < all.length ? load(all[i + 1]) : undefined;
-      next?.catch(() => {});
-      tell({ id });
-      await new Promise<void>((done) => {
-        playing = audio.createBufferSource();
-        playing.buffer = sound;
-        playing.onended = () => done();
-        playing.connect(audio.destination);
-        playing.start();
-      });
-      if (mine !== turn) return;
+  // Só dois pedaços carregam de cada vez, para calar no meio não custar o texto inteiro.
+  const waiting: string[] = [];
+  // Com o som suspenso pelo sistema o fim da fala nunca chega; calar não pode depender dele.
+  const stopped = () => { if (mine !== turn) { more(); cut(); } };
+  seen.add(stopped);
+  const fill = () => {
+    while (queue.length < 2 && waiting.length && mine === turn) {
+      const s = load(waiting.shift()!);
+      s.catch(() => {});
+      queue.push(s);
     }
+  };
+  const add = (raw: string) => { waiting.push(...pieces(plain(raw))); fill(); more(); };
+  const run = (async () => {
+    try {
+      for (;;) {
+        while (!queue.length && !ended && mine === turn) await new Promise<void>((ok) => { more = ok; });
+        if (mine !== turn || !queue.length) return;
+        const sound = await queue[0];
+        queue.shift();
+        fill();
+        if (mine !== turn) return;
+        tell({ id });
+        await new Promise<void>((done) => {
+          cut = done;
+          playing = audio.createBufferSource();
+          playing.buffer = sound;
+          playing.onended = () => done();
+          playing.connect(audio.destination);
+          playing.start();
+        });
+      }
+    } catch (e) {
+      failed = e;
+    } finally {
+      if (mine === turn) { playing = undefined; tell({}); }
+      seen.delete(stopped);
+    }
+  })();
+  /** O que ainda não foi para a fala. Se o app trocou o texto, o que não foi dito não vale mais. */
+  const rest = (all: string) => {
+    if (!all.startsWith(used.trimEnd())) { waiting.length = 0; used = ""; }
+    return all.slice(used.length);
+  };
+  return {
+    /** O texto inteiro até agora. Só o que já fechou uma frase vai para a fala. */
+    text(all: string) {
+      const now = rest(all.trimStart()), cut = Math.max(...[...now.matchAll(/[.!?…]["”')]?\s|\n/g)].map((m) => m.index + m[0].length), 0);
+      // Bloco de código aberto espera fechar, senão seria lido em voz alta.
+      if (cut && (now.slice(0, cut).split("```").length - 1) % 2 === 0) { used += now.slice(0, cut); add(now.slice(0, cut)); }
+    },
+    /** Diz o que falta e espera a fala acabar. */
+    async end(all: string) {
+      add(rest(all.trimStart()));
+      ended = true;
+      more();
+      await run;
+      if (failed) throw failed;
+    },
+  };
+}
+/** Fala um texto pronto. */
+export const say = (id: string, text: string) => speaker(id).end(text);
+
+let listening: { finish: () => void; cancel: () => void } | undefined;
+/** Fecha o microfone aberto por `listen`: `keep` aproveita o que já foi dito. */
+export const unlisten = (keep = false) => (keep ? listening?.finish() : listening?.cancel());
+
+/** Ouve até a pessoa parar de falar e devolve o que ela disse. Sem fala, devolve vazio. */
+export async function listen(onLevel: (level: number) => void, silence = 1.2): Promise<string> {
+  unlisten();
+  hush();
+  let floor = 1, start = -1, last = 0, loud = 0, over: (keep: boolean) => void = () => {};
+  const end = new Promise<boolean>((ok) => { over = ok; });
+  const me = { finish: () => over(true), cancel: () => over(false) };
+  listening = me;
+  let rec: Recording | undefined;
+  try {
+    rec = await record((level, secs) => {
+      onLevel(level);
+      // O chão de ruído desce na hora e sobe devagar, para ventilador ou rua não parecerem fala.
+      floor = level < floor ? level : floor + (level - floor) * 0.01;
+      if (level > Math.min(0.2, Math.max(0.05, floor * 3))) {
+        loud++;
+        last = secs;
+        if (loud >= 2 && start < 0) start = Math.max(0, secs - 0.6);
+      } else loud = 0;
+      if (start < 0 ? secs > 12 : secs - last > silence || secs >= MAX_SECS) over(true);
+    });
+    const keep = await end;
+    if (!keep || start < 0) return "";
+    const sound = rec.stop(start);
+    rec = undefined;
+    onLevel(0);
+    return (await hear(sound)).trim();
   } finally {
-    if (mine === turn) { playing = undefined; tell({}); }
+    rec?.cancel();
+    if (listening === me) listening = undefined;
   }
 }
 export function useSaid() {

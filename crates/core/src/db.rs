@@ -68,6 +68,9 @@ const SCHEMA_V4: &str = "ALTER TABLE projects ADD COLUMN kind TEXT NOT NULL DEFA
 ALTER TABLE projects ADD COLUMN closed INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tasks ADD COLUMN area TEXT NOT NULL DEFAULT 'projetos';";
 
+/// As ferramentas oferecidas no começo da tarefa. Retomar com outra lista faria a Anthropic recusar o pedido.
+const SCHEMA_V6: &str = "ALTER TABLE tasks ADD COLUMN tools TEXT;";
+
 pub fn new_id() -> String {
     uuid::Uuid::now_v7().to_string()
 }
@@ -103,7 +106,7 @@ impl Db {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "FULL")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version > 5 {
+        if version > 6 {
             return err("Este banco foi criado por uma versão mais nova do Lumna. Atualize o app.");
         }
         if version == 0 {
@@ -153,6 +156,9 @@ impl Db {
             }
             moved?;
             db.c().execute_batch("PRAGMA user_version=5; COMMIT")?;
+        }
+        if version < 6 {
+            db.c().execute_batch(&format!("BEGIN IMMEDIATE; {SCHEMA_V6} PRAGMA user_version=6; COMMIT"))?;
         }
         Ok(db)
     }
@@ -438,6 +444,14 @@ impl Db {
     }
     pub fn task_system(&self, id: &str) -> Result<String> {
         self.one("Tarefa", "SELECT system FROM tasks WHERE id=?1", id, |r| r.get(0))
+    }
+    pub fn task_tools(&self, id: &str) -> Result<Option<String>> {
+        self.one("Tarefa", "SELECT tools FROM tasks WHERE id=?1", id, |r| r.get(0))
+    }
+    /// Nulo quando a tarefa acaba: daí em diante a lista não serve para mais nada.
+    pub fn set_task_tools(&self, id: &str, tools: Option<&str>) -> Result<()> {
+        self.c().execute("UPDATE tasks SET tools=?2 WHERE id=?1", params![id, tools])?;
+        Ok(())
     }
     pub fn tasks(&self, project_id: &str, limit: i64) -> Result<Vec<Task>> {
         self.many(

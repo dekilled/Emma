@@ -11,7 +11,7 @@ import { isImage, Picture, saveZip, ShowFolder, size } from "./Files";
 
 const TOOLS: Record<string, string> = {
   write_file: "Gravou", copy_file: "Copiou", edit_file: "Editou", read_file: "Leu", list_files: "Olhou a pasta",
-  start_work: "Abriu o trabalho", adjust_work: "Passou o recado para", pause_work: "Pausou", resume_work: "Retomou", update_memory: "Atualizou", save_records: "Gravou", read_records: "Consultou fichas", commit: "Fez o commit", search_memory: "Procurou na memória", remember: "Atualizou", look_workspace: "Analisou", send_to_code: "Mandou para o Code de", make_workspace: "Criou o projeto",
+  start_work: "Abriu o trabalho", adjust_work: "Passou o recado para", pause_work: "Pausou", resume_work: "Retomou", update_memory: "Atualizou", save_records: "Gravou", read_records: "Consultou fichas", commit: "Fez o commit", app_check: "O app testou", search_memory: "Procurou na memória", remember: "Atualizou", look_workspace: "Analisou", send_to_code: "Mandou para o Code de", make_workspace: "Criou o projeto",
 };
 
 const Text = memo(({ text }: { text: string }) => (
@@ -187,7 +187,7 @@ type Props = {
   boot: Boot; conv?: Conversation; data?: ConversationData; live: Live;
   onSend: (text: string, profile: string, files: File[]) => Promise<void>;
   onResume: (t: Task, extra: number) => void; onStop: (t: Task) => void; onSettings: (s: Section) => void;
-  area: Area; project?: Project; draft?: { text: string; nonce: number }; onDraftUsed?: () => void; info?: ProjectData; nav: ReactNode; onCommit: (id: string) => void; onCode: (workspace: string) => void; onError: (e: unknown) => void;
+  area: Area; project?: Project; info?: ProjectData; nav: ReactNode; onCommit: (id: string) => void; onCode: (workspace: string) => void; onError: (e: unknown) => void;
   onOpen: (path: string) => void; reload: () => Promise<void>;
 };
 
@@ -282,22 +282,10 @@ function Listen({ id, text, onError }: { id: string; text: string; onError: (e: 
   );
 }
 
-export default function Chat({ boot, conv, data, live, onSend, onResume, onStop, onSettings, onOpen, onCommit, onCode, onError, reload, area, project, info, nav, draft, onDraftUsed }: Props) {
+export default function Chat({ boot, conv, data, live, onSend, onResume, onStop, onSettings, onOpen, onCommit, onCode, onError, reload, area, project, info, nav }: Props) {
   const files = info?.files.map((f) => f.path) ?? [];
   const [profile, setProfile] = useState((boot.profiles.find((p) => p.id === conv?.profile_id) ?? boot.profiles.find((p) => p.key === "chat") ?? boot.profiles[0])?.id);
   const [text, setText] = useState("");
-  // Pré-prompt vindo de fora (ex.: criar plug-in): entra no composer, editável, sem
-  // enviar sozinho — e é consumido uma única vez. Sem consumir, ele ressuscitava a
-  // cada remontagem do chat (nova conversa, apagar e voltar), porque o rascunho
-  // continuava guardado no App com o mesmo nonce.
-  const consumed = useRef<number | undefined>(undefined);
-  useEffect(() => {
-    if (!draft || consumed.current === draft.nonce) return;
-    consumed.current = draft.nonce;
-    setText(draft.text);
-    field.current?.focus();
-    onDraftUsed?.();
-  }, [draft?.nonce]);
   const [error, setError] = useState("");
   const [limit, setLimit] = useState(false);
   const [sending, setSending] = useState(false);

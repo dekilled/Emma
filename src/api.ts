@@ -29,6 +29,7 @@ export type Voice = {
   now: { hear: string; speak: string; voice: string }; can_hear: boolean; can_speak: boolean;
 };
 export type Boot = {
+  month_usd: number;
   projects: Project[]; activity: Record<string, string>; stats: Record<string, { messages: number; media: number }>; providers: Provider[]; models: Model[]; profiles: Profile[];
   /** Personalidade única, com o modelo e o esforço que valem para toda especialidade que não escolher os seus. */
   emma: { personality: string; model_id: string; effort: string };
@@ -47,7 +48,9 @@ export type LumnaEvent =
   | { type: "activity"; task_id: string; text: string }
   | { type: "action"; action: Action }
   | { type: "memory"; project_id: string }
-  | { type: "project"; project: Project };
+  | { type: "project"; project: Project }
+  | { type: "plugin_check"; token: string; id: string }
+  | { type: "app_check"; token: string; name: string; path: string };
 
 export const call = <T = void>(cmd: string, args: object = {}) => invoke<T>("lumna", { cmd, args });
 export const onEvent = (f: (e: LumnaEvent) => void) => listen<LumnaEvent>("lumna", (e) => f(e.payload));
@@ -58,7 +61,7 @@ type Bridge = {
 };
 
 /** Versão desta compilação. Anda junto com package.json, Cargo.toml e tauri.conf.json. */
-export const APP_VERSION = "0.5.1";
+export const APP_VERSION = "0.5.2";
 
 export type UpdateEvent =
   | { type: "checked"; available: boolean; version: string; versionCode: number; notes: string; published_at: string }
@@ -112,6 +115,7 @@ export type PluginManifest = {
   id: string; name: string; description: string; icon: string; version: string;
   permissions: string[]; settings: PluginSetting[]; tools: PluginTool[];
 };
+export type PluginCheck = { problems: string[]; dead: string[]; buttons: number };
 export type Plugin = { manifest: PluginManifest; enabled: boolean; settings: Record<string, unknown> };
 
 /** Notificação de plug-in: no Android vai para a barra; no resto, o navegador decide. */

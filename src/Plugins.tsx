@@ -1,6 +1,8 @@
-import { Download, MessageCircle, Pencil, Plus, Puzzle, Trash2, Upload } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { call, notifyUser, Plugin } from "./api";
+import { Download, MessageCircle, Mic, Pencil, Plus, Puzzle, Trash2, Upload } from "lucide-react";
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { call, ConversationData, notifyUser, onEvent, Plugin, PluginCheck, Task } from "./api";
+import { hush, listen, say, speaker, unlisten } from "./voice";
 import { Confirm } from "./ui";
 
 export function usePlugins(onError: (e: unknown) => void) {
@@ -10,86 +12,109 @@ export function usePlugins(onError: (e: unknown) => void) {
   return { plugins, reload };
 }
 
-const PERM: Record<string, string> = { storage: "guardar dados próprios", http: "acessar a internet", notify: "mandar notificação" };
+const PERM: Record<string, string> = { storage: "guardar dados próprios", http: "acessar a internet", notify: "mandar notificação", voice: "usar o microfone e a voz", emma: "conversar com a Emma por você" };
 export const permText = (p: Plugin) =>
   p.manifest.permissions.length ? p.manifest.permissions.map((x) => PERM[x] ?? x).join(", ") : "nenhuma permissão";
 
 const THEME_VARS = ["--bg", "--raise", "--line", "--text", "--dim", "--accent", "--moon", "--on-moon", "--hers", "--bad", "--good", "--font"];
 
-/** O HTML do plug-in recebe o tema e a ponte, e roda isolado: sem acesso ao app.
- *  O fundo é transparente: quem aparece atrás é o papel de parede do Lumna. */
-function srcDoc(html: string) {
+const themeVars = () => {
   const root = getComputedStyle(document.documentElement);
-  const vars = THEME_VARS.map((v) => `${v}:${root.getPropertyValue(v)};`).join("");
-  const theme = `<style>:root{${vars}--card:color-mix(in oklab, var(--hers) 88%, transparent);
-    --card-line:color-mix(in oklab, var(--line) 70%, transparent);color-scheme:${document.documentElement.dataset.theme === "light" ? "light" : "dark"}}
-    *{box-sizing:border-box}html,body{background:transparent}
-    body{margin:0;color:var(--text);font:16px/1.55 var(--font),system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
-    .screen{max-width:760px;margin:0 auto;padding:22px 18px calc(28px + env(safe-area-inset-bottom));display:grid;gap:18px;align-content:start;min-height:100dvh}
-    main{display:grid;gap:16px;align-content:start}
-    h1{font-size:1.7rem;line-height:1.15;margin:0}h2{font-size:.82rem;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin:0 0 8px}
-    p{margin:0}.dim{color:var(--dim)}small{color:var(--dim);display:block;line-height:1.4}
-    .hero{display:flex;align-items:center;gap:14px}
-    .hero-icon{font-size:2rem;width:58px;height:58px;flex:none;display:grid;place-items:center;border:1px solid var(--card-line);border-radius:18px;background:var(--card)}
-    .hero-action{margin-left:auto}
-    .panel{display:grid;gap:12px;padding:16px;border:1px solid var(--card-line);border-radius:20px;background:var(--card);backdrop-filter:blur(10px)}
-    label{display:grid;gap:6px;font-weight:600}
-    button{min-height:44px;padding:0 16px;border:1px solid var(--card-line);border-radius:14px;background:var(--card);color:var(--text);font:inherit;font-weight:600;cursor:pointer}
-    button.primary{background:var(--accent);border-color:transparent;color:var(--on-moon)}
-    button.big{min-height:52px;font-size:1.02rem;border-radius:16px}
-    button.quiet{background:transparent;border-color:transparent;color:var(--dim);font-weight:500;padding:0 10px}
-    button.danger{color:var(--bad)}
-    button:active{transform:scale(.98)}
-    input,select,textarea{width:100%;min-height:46px;padding:10px 13px;border:1px solid var(--card-line);border-radius:14px;background:color-mix(in oklab, var(--bg) 72%, transparent);color:var(--text);font:inherit}
-    input:focus,select:focus,textarea:focus{outline:none;border-color:var(--moon);box-shadow:0 0 0 2px color-mix(in oklab, var(--moon) 45%, transparent)}
-    form{display:grid;gap:12px}
-    .chips{display:flex;flex-wrap:wrap;gap:8px}
-    .chips button{min-height:36px;padding:0 13px;border-radius:999px;font-size:.9rem;color:var(--dim)}
-    ul{list-style:none;margin:0;padding:0;display:grid;gap:10px}
-    .rows li,.row{display:flex;align-items:center;gap:12px;padding:14px 16px;border:1px solid var(--card-line);border-radius:18px;background:var(--card);backdrop-filter:blur(10px)}
-    li.done{opacity:.55}li.done b{text-decoration:line-through}
-    .grow{flex:1;min-width:0;display:grid;gap:2px}
-    .time{font-weight:700;color:var(--moon);font-variant-numeric:tabular-nums;flex:none}
-    .group{display:grid;gap:2px}
-    .empty[hidden]{display:none}.empty{display:grid;justify-items:center;gap:6px;text-align:center;padding:34px 20px;border:1px dashed var(--card-line);border-radius:20px}
-    .empty-icon{font-size:2rem}
-    .kicker{color:var(--moon);font-weight:700;text-transform:uppercase;letter-spacing:.06em;font-size:.72rem}
-    .news-row b{font-size:1.05rem;line-height:1.35}
-    a{color:var(--accent)}
-    @media (prefers-reduced-motion: reduce){*{transition:none!important}}</style>`;
-  const bridge = `<script>
-    let seq = 0; const pending = new Map();
-    addEventListener("message", (e) => { const d = e.data; if (!d || d.lumna !== "result") return;
-      const p = pending.get(d.id); if (!p) return; pending.delete(d.id);
-      d.error ? p.reject(new Error(d.error)) : p.resolve(d.value); });
-    const call = (method, params = {}) => new Promise((resolve, reject) => {
-      const id = ++seq; pending.set(id, { resolve, reject });
-      parent.postMessage({ lumna: "call", id, method, params }, "*"); });
-    window.Lumna = { call,
-      storage: { get: (key) => call("storage.get", { key }), set: (key, value) => call("storage.set", { key, value }),
-        list: () => call("storage.list"), delete: (key) => call("storage.delete", { key }) },
-      settings: () => call("settings.get"),
-      http: (url) => call("http.get", { url }),
-      notify: (title, body) => call("notify", { title, body }) };
-  <\/script>`;
-  return theme + bridge + html;
+  const vars: Record<string, string> = Object.fromEntries(THEME_VARS.map((v) => [v, root.getPropertyValue(v).trim()]));
+  vars["color-scheme"] = document.documentElement.dataset.theme === "light" ? "light" : "dark";
+  return vars;
+};
+/** A tela vem de um endereço próprio, isolada do app, com o tema junto. */
+const address = (id: string, check = false) =>
+  `${convertFileSrc(id, "plugin")}?theme=${encodeURIComponent(JSON.stringify(themeVars()))}${check ? "&check" : ""}`;
+
+type FromPlugin = { lumna?: string; id?: number; method?: string; params?: object; text?: string } & Partial<PluginCheck>;
+
+type Params = { text?: string; speak?: boolean; about?: string; silence?: number };
+type Tell = (name: "level" | "text", value: unknown) => void;
+/** Voz e conversa com a Emma, que passam pela tela do app. `mic` conta quando o microfone abre e fecha. */
+function live(id: string, mic: (on: boolean) => void) {
+  let task: string | undefined, gone = false;
+  const can = async (what: "hear" | "speak") => {
+    const v = await call<{ hear: boolean; speak: boolean }>("plugin_voice", { id });
+    if (!v[what]) throw what === "hear" ? "Falta um serviço que ouça. Escolha em Configurações, Voz." : "Falta escolher a voz da Emma em Configurações, Voz.";
+    if (gone) throw "A tela foi fechada.";
+  };
+  async function ask({ text = "", speak = false, about = "" }: Params, tell: Tell) {
+    if (speak) await can("speak");
+    const voice = speak ? speaker(`plugin:${id}`) : undefined;
+    const seen = new Map<string, string>();
+    let mine = "", done: (t: Task) => void = () => {};
+    const end = new Promise<Task>((ok) => { done = ok; });
+    const ended = new Map<string, Task>();
+    const show = (t: string) => { if (gone) return; tell("text", t); voice?.text(t); };
+    const off = await onEvent((e) => {
+      if (e.type === "delta" || e.type === "replace") {
+        const all = e.type === "delta" ? (seen.get(e.task_id) ?? "") + e.text : e.text;
+        seen.set(e.task_id, all);
+        if (e.task_id === mine) show(all);
+      } else if (e.type === "task" && e.task.status !== "running" && e.task.status !== "queued") {
+        ended.set(e.task.id, e.task);
+        if (e.task.id === mine) done(e.task);
+      }
+    });
+    try {
+      // O primeiro evento pode chegar antes desta resposta; por isso tudo é anotado desde já.
+      const t = await call<Task>("plugin_ask", { id, text, about, spoken: speak });
+      mine = task = t.id;
+      if (seen.get(mine)) show(seen.get(mine)!);
+      const last = ended.get(mine) ?? (await end);
+      if (last.status === "stopped") { voice && hush(); return seen.get(mine) ?? ""; }
+      if (last.status !== "done") throw last.error || "A Emma não conseguiu responder.";
+      const talk = await call<ConversationData>("conversation_open", { id: t.conversation_id });
+      const reply = talk.messages.find((m) => m.role === "assistant" && m.task_id === mine)?.text ?? "";
+      if (!gone) { tell("text", reply); await voice?.end(reply); }
+      return reply;
+    } catch (e) {
+      if (voice) hush();
+      throw e;
+    } finally {
+      off();
+      if (task === mine) task = undefined;
+    }
+  }
+  const run: Record<string, (p: Params, tell: Tell) => unknown> = {
+    "voice.status": () => call("plugin_voice", { id }),
+    "voice.listen": async (p, tell) => {
+      await can("hear");
+      mic(true);
+      try {
+        return await listen((v) => tell("level", v), Math.min(5, Math.max(0.6, Number(p.silence) || 1.2)));
+      } finally { mic(false); }
+    },
+    "voice.stop": () => unlisten(true),
+    "voice.say": async (p) => { await can("speak"); await say(`plugin:${id}`, p.text ?? ""); },
+    "voice.hush": () => { unlisten(); hush(); },
+    "emma.ask": ask,
+    "emma.stop": async () => { hush(); if (task) await call("task_stop", { id: task }); },
+  };
+  return { run, close: () => { gone = true; unlisten(); hush(); } };
 }
 
-export function PluginScreen({ plugin, onError }: { plugin: Plugin; onError: (e: unknown) => void }) {
-  const [html, setHtml] = useState<string>();
-  const frame = useRef<HTMLIFrameElement>(null);
+/** Liga a moldura do plug-in ao app. A permissão é conferida do outro lado, no Rust. */
+function useBridge(id: string, frame: RefObject<HTMLIFrameElement | null>, on: (d: FromPlugin) => void, mic: (on: boolean) => void = () => {}) {
+  const heard = useRef(on);
+  heard.current = on;
   useEffect(() => {
-    call<{ html: string }>("plugin_html", { id: plugin.manifest.id }).then((r) => setHtml(r.html), onError);
-  }, [plugin, onError]);
-  useEffect(() => {
+    const app = live(id, mic);
     const onMessage = async (e: MessageEvent) => {
-      if (e.source !== frame.current?.contentWindow) return;
-      const d = e.data as { lumna?: string; id?: number; method?: string; params?: object };
-      if (d?.lumna !== "call" || !d.method) return;
+      if (!frame.current || e.source !== frame.current.contentWindow) return;
+      const d = e.data as FromPlugin;
+      if (d?.lumna !== "call" || !d.method) return void (d?.lumna && heard.current(d));
       const reply = (value: unknown, error?: string) =>
         frame.current?.contentWindow?.postMessage({ lumna: "result", id: d.id, value, error }, "*");
       try {
-        const value = await call<unknown>("plugin_bridge", { id: plugin.manifest.id, method: d.method, params: d.params ?? {} });
+        const own = Object.hasOwn(app.run, d.method) && app.run[d.method];
+        if (own) {
+          const tell: Tell = (name, value) => frame.current?.contentWindow?.postMessage({ lumna: "event", id: d.id, name, value }, "*");
+          return reply((await own((d.params ?? {}) as Params, tell)) ?? null);
+        }
+        const value = await call<unknown>("plugin_bridge", { id, method: d.method, params: d.params ?? {} });
         const note = (value as { notify?: { title: string; body: string } })?.notify;
         if (note) notifyUser(note.title, note.body);
         reply(value);
@@ -98,10 +123,92 @@ export function PluginScreen({ plugin, onError }: { plugin: Plugin; onError: (e:
       }
     };
     addEventListener("message", onMessage);
-    return () => removeEventListener("message", onMessage);
-  }, [plugin]);
-  if (html === undefined) return <p className="dim plugin-loading" role="status">Abrindo {plugin.manifest.name}</p>;
-  return <iframe ref={frame} className="plugin-frame" title={plugin.manifest.name} sandbox="allow-scripts" srcDoc={srcDoc(html)} />;
+    return () => { removeEventListener("message", onMessage); app.close(); };
+  }, [id, frame]);
+}
+
+export function PluginScreen({ plugin, onFix }: { plugin: Plugin; onFix: (text: string) => void }) {
+  const { id, name } = plugin.manifest;
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [src] = useState(() => address(id));
+  const [problems, setProblems] = useState<string[]>([]);
+  const [mic, setMic] = useState(false);
+  useBridge(id, frame, (d) => {
+    const text = d.text;
+    if (d.lumna === "problem" && text) setProblems((p) => (p.includes(text) || p.length >= 5 ? p : [...p, text]));
+  }, setMic);
+  return (
+    <div className="plugin-stage">
+      <iframe ref={frame} className="plugin-frame" title={name} sandbox="allow-scripts allow-forms allow-modals" src={src} />
+      {/* Quem avisa que o microfone abriu é o app, não o plug-in. */}
+      {mic && <button className="mic-on" aria-label="Microfone aberto. Fechar" title="Microfone aberto. Toque para fechar" onClick={() => unlisten()}><Mic /></button>}
+      {problems.length > 0 && (
+        <div className="preview-errors" role="alert">
+          <ul>{problems.map((p) => <li key={p}>{p}</li>)}</ul>
+          <div className="buttons">
+            <button onClick={() => setProblems([])}>Dispensar</button>
+            <button className="primary" onClick={() => onFix(`Abri o plug-in ${name} (${id}) e ele deu erro. Corrige, por favor:\n${problems.map((p) => "- " + p).join("\n")}`)}>Pedir para a Emma corrigir</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function OneCheck({ id, onDone }: { id: string; onDone: (c: PluginCheck) => void }) {
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [src] = useState(() => address(id, true));
+  useBridge(id, frame, (d) => { if (d.lumna === "checked") onDone({ problems: d.problems ?? [], dead: d.dead ?? [], buttons: d.buttons ?? 0 }); });
+  useEffect(() => {
+    // Com o app escondido o navegador segura os relógios da moldura; aí o silêncio não prova defeito.
+    const t = setTimeout(() => { if (document.visibilityState === "visible") onDone({ problems: ["a tela travou ou saiu da página durante o teste"], dead: [], buttons: 0 }); }, 14_000);
+    return () => clearTimeout(t);
+  }, []);
+  return <iframe ref={frame} className="plugin-check" title="Teste do plug-in" aria-hidden tabIndex={-1} sandbox="allow-scripts allow-forms" src={src} />;
+}
+
+/** O app web que a Emma acabou de fazer, aberto escondido. `undefined` é "não deu para testar", que não é defeito. */
+function AppCheck({ name, onDone }: { name: string; onDone: (c?: PluginCheck) => void }) {
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [src] = useState(() => convertFileSrc(name, "teste"));
+  useEffect(() => {
+    const problems: string[] = [];
+    let opened = 0;
+    const done = (buttons: number) => onDone({ problems, dead: [], buttons });
+    const on = (e: MessageEvent) => {
+      const m = e.source === frame.current?.contentWindow ? e.data?.lumna : undefined;
+      if (!m) return;
+      // Sem internet, a biblioteca de fora não abre: isso não é defeito do app.
+      if (typeof m.error === "string" && !/^Não carregou: https?:\/\/(?!teste\.)/.test(m.error) && !problems.includes(m.error) && problems.length < 5) problems.push(m.error);
+      // Um botão de recomeçar recarrega a página, e o teste já viu o que precisava.
+      if (m.started && ++opened > 1) done(1);
+      if (typeof m.checked === "number") done(m.checked);
+    };
+    addEventListener("message", on);
+    const t = setTimeout(() => (problems.length ? done(0) : onDone()), 14_000);
+    return () => { removeEventListener("message", on); clearTimeout(t); };
+  }, []);
+  return <iframe ref={frame} className="plugin-check" title="Teste do app" aria-hidden tabIndex={-1} sandbox="allow-scripts allow-forms" src={src} />;
+}
+
+/** Quando a Emma cria ou muda um plug-in ou um app, a tela dele abre aqui, escondida, e o app toca nos botões. */
+export function PluginChecker() {
+  const [queue, setQueue] = useState<{ token: string; id?: string; name?: string }[]>([]);
+  useEffect(() => {
+    const off = onEvent((e) => {
+      if (e.type === "plugin_check") setQueue((q) => [...q, { token: e.token, id: e.id }]);
+      if (e.type === "app_check") setQueue((q) => [...q, { token: e.token, name: e.name }]);
+    });
+    call("plugin_checker", { on: true }).catch(() => {});
+    return () => void off.then((f) => f());
+  }, []);
+  const now = queue[0];
+  if (!now) return null;
+  const done = (report?: PluginCheck) => {
+    setQueue((q) => q.filter((x) => x.token !== now.token));
+    call("plugin_checked", { token: now.token, report }).catch(() => {});
+  };
+  return now.id ? <OneCheck key={now.token} id={now.id} onDone={done} /> : <AppCheck key={now.token} name={now.name!} onDone={done} />;
 }
 
 const BLANK_MANIFEST = JSON.stringify({
@@ -171,6 +278,7 @@ export function PluginsPage({ onOpen, onAskEmma, onError }: {
     } catch (e) { setError(String(e)); }
   }
   async function importFile(f: File) {
+    if (f.size > 2_000_000) return setError(`"${f.name}" é grande demais para ser um pacote de plug-in.`);
     try {
       const pkg = JSON.parse(await f.text());
       await act(call("plugin_import", { package: pkg }), "Plug-in importado e já aceso na Central.");

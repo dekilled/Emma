@@ -1,10 +1,10 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { readFile, writeFile } from "@tauri-apps/plugin-fs";
+import { writeFile } from "@tauri-apps/plugin-fs";
 import { ArrowRightLeft, AudioLines, CheckCircle2, ChevronDown, ChevronRight, Brain, Download, FileDown, FileUp, Folder, FolderOpen, Gauge, GitBranch, HardDrive, KeyRound, Pencil, Play, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { FormEvent, useEffect, useState } from "react";
 import { Boot, call, canUpdate, checkUpdate, downloadUpdate, filesHidden, installUpdate, installedVersion, isAndroid, MemoryItem, Model, onUpdate, Profile, Project, Provider, UpdateEvent } from "./api";
 import { pickedName, ShowFolder, toB64 } from "./Files";
-import { Field, Sheet } from "./ui";
+import { bytesOf, Field, pickFiles, Sheet } from "./ui";
 import { say, wake } from "./voice";
 
 type Ask = (a: { text: string; yes: string; run: () => void }) => void;
@@ -32,10 +32,9 @@ export function ImportProvider({ reload }: { reload: () => Promise<void> }) {
   const [state, setState] = useState<{ error?: string; ok?: string }>({});
   async function importar() {
     try {
-      // No Android o seletor pode esconder .md e .xml conforme o app que criou o arquivo, então mostra todos.
-      const f = await open(isAndroid ? {} : { filters: [{ name: "Provedores", extensions: ["md", "xml", "txt"] }] });
+      const [f] = await pickFiles({ types: ["md", "xml", "txt"], max: 1 });
       if (!f) return;
-      const text = new TextDecoder().decode(await readFile(f));
+      const text = await f.text();
       const done = await call<{ name: string; has_model: boolean }[]>("providers_import", { text });
       const bare = done.filter((d) => !d.has_model).map((d) => d.name);
       setState({
@@ -557,9 +556,9 @@ function ImportEmma({ reload }: { reload: () => Promise<void> }) {
     }
   };
   const importar = () => run(async () => {
-    const f = await open(isAndroid ? {} : { filters: [{ name: "Configuração da Emma", extensions: ["xml"] }] });
+    const [f] = await pickFiles({ types: ["xml"], max: 1 });
     if (!f) return;
-    const { done, missing } = await call<{ done: string[]; missing: string[] }>("emma_import", { text: new TextDecoder().decode(await readFile(f)) });
+    const { done, missing } = await call<{ done: string[]; missing: string[] }>("emma_import", { text: await f.text() });
     await reload();
     return `Importado: ${done.join(", ")}.` + (missing.length ? ` Ainda falta ${missing.join(", ")}.` : "");
   });
@@ -636,10 +635,10 @@ export function ProjectForm({ project, kind, onSaved, onClose, onDelete, onMove 
   }
   async function importar() {
     try {
-      const f = await open({ filters: [{ name: "Zip", extensions: ["zip"] }] });
+      const [f] = await pickFiles({ types: ["zip"], max: 60 });
       if (!f) return;
-      const base64 = toB64(await readFile(f));
-      await onSaved(await call<Project>("project_import", { name: name.trim() || pickedName(f).replace(/\.zip$/i, ""), base64, kind }));
+      const base64 = toB64(await bytesOf(f));
+      await onSaved(await call<Project>("project_import", { name: name.trim() || f.name.replace(/\.zip$/i, ""), base64, kind }));
     } catch (x) {
       setError(String(x));
     }

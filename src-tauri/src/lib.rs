@@ -1,6 +1,6 @@
 mod vault;
 
-use lumna_core::{api, preview, Engine, Event, EventSink};
+use lumna_core::{api, plugins, preview, Engine, Event, EventSink};
 use serde_json::Value;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -22,6 +22,24 @@ async fn lumna(engine: State<'_, Arc<Engine>>, cmd: String, args: Value) -> Resu
         .map_err(|e| format!("Erro interno do app: {e}"))?
 }
 
+/// Entrega um arquivo do app web aberto na prévia, ou no teste.
+fn site(app: tauri::AppHandle, path: String, trial: bool, out: tauri::UriSchemeResponder) {
+    tauri::async_runtime::spawn_blocking(move || {
+        let site = app.try_state::<Arc<Engine>>().and_then(|e| if trial { &e.trial } else { &e.site }.lock().unwrap().clone());
+        let page = preview::serve(site.as_ref(), &path, trial);
+        let res = tauri::http::Response::builder()
+            .status(page.status)
+            .header("content-type", page.mime)
+            .header("cache-control", "no-store")
+            // A prévia tem origem nula; sem isto os módulos dela mesma não carregam.
+            .header("access-control-allow-origin", "*")
+            .body(page.body);
+        if let Ok(res) = res {
+            out.respond(res);
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
@@ -36,19 +54,25 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .register_asynchronous_uri_scheme_protocol("previa", |ctx, req, out| {
+        .register_asynchronous_uri_scheme_protocol("previa", |ctx, req, out| site(ctx.app_handle().clone(), req.uri().path().to_string(), false, out))
+        // O mesmo app, aberto escondido para testar o que a Emma acabou de fazer.
+        .register_asynchronous_uri_scheme_protocol("teste", |ctx, req, out| site(ctx.app_handle().clone(), req.uri().path().to_string(), true, out))
+        // A tela de um plug-in: endereço próprio, com a política de segurança dela, sem herdar a do app.
+        .register_asynchronous_uri_scheme_protocol("plugin", |ctx, req, out| {
             let app = ctx.app_handle().clone();
-            let path = req.uri().path().to_string();
+            let id = req.uri().path().trim_matches('/').to_string();
             tauri::async_runtime::spawn_blocking(move || {
-                let site = app.try_state::<Arc<Engine>>().and_then(|e| e.site.lock().unwrap().clone());
-                let page = preview::serve(site.as_ref(), &path);
+                let page = app.try_state::<Arc<Engine>>().map(|e| plugins::page(&e.plugins_dir, &id));
+                let (status, body) = match page {
+                    Some(Ok(html)) => (200, html),
+                    Some(Err(e)) => (404, format!("<!doctype html><meta charset=\"utf-8\"><p>{}</p>", e.0.replace('<', "&lt;"))),
+                    None => (503, String::new()),
+                };
                 let res = tauri::http::Response::builder()
-                    .status(page.status)
-                    .header("content-type", page.mime)
+                    .status(status)
+                    .header("content-type", "text/html; charset=utf-8")
                     .header("cache-control", "no-store")
-                    // A prévia tem origem nula; sem isto os módulos dela mesma não carregam.
-                    .header("access-control-allow-origin", "*")
-                    .body(page.body);
+                    .body(body.into_bytes());
                 if let Ok(res) = res {
                     out.respond(res);
                 }

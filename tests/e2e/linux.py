@@ -1,5 +1,5 @@
 """Passos do teste de tela no Linux, por WebDriver. Chamado por linux.sh."""
-import base64, json, os, subprocess, sys, time, urllib.error, urllib.request
+import base64, json, os, sys, time, urllib.error, urllib.request
 D='http://127.0.0.1:4444'
 def rq(m,p,b=None):
     r=urllib.request.Request(D+p,method=m,data=None if b is None else json.dumps(b).encode(),headers={'content-type':'application/json'})
@@ -47,22 +47,13 @@ elif sys.argv[1] == 'criar':
     btn('Cadastrar chave'); wait('document.querySelector(".page-body form")')
     i=xp('//span[text()="Endereço da API"]/following-sibling::input'); clear(i); typ(i,'http://127.0.0.1:8099')
     btn('Salvar provedor'); wait('document.body.innerText.includes("Salvo")')
-    # Importa pela janela de arquivos de verdade. O endereço vem no arquivo por causa do modelo simulado.
+    # O endereço vem no arquivo por causa do modelo simulado.
     arq=os.path.join(os.environ['HOME'],'provedor.md')
     open(arq,'w').write('- Nome: Minha Anthropic\n- Provedor: Anthropic\n- Endereço: http://127.0.0.1:8099\n- Chave de API: sk-gui-teste\n')
-    js('document.querySelector(".page-body .inline").scrollIntoView({block:"center"})'); click(el('.page-body .inline button')); time.sleep(2)
-    # Sem gerenciador de janelas, a janela de arquivos não ganha o teclado sozinha.
-    ids=subprocess.run(['xdotool','search','--onlyvisible','--name','.'],capture_output=True,text=True).stdout.split()
-    nomes={i:subprocess.run(['xdotool','getwindowname',i],capture_output=True,text=True).stdout.strip() for i in ids}
-    janela=next(i for i,n in nomes.items() if n and n!='Lumna')
-    subprocess.run(['xdotool','windowfocus','--sync',janela],check=True)
-    # A barra abre o campo de caminho, e ele perde letras enquanto abre. Se o caminho saiu torto a janela
-    # não fecha: escreve de novo por cima.
-    for _ in range(5):
-        for a,t in ((['key','ctrl+a'],.2),(['type',arq[0]],.7),(['type','--delay','30',arq[1:]],.7),(['key','Return'],1.2)):
-            subprocess.run(['xdotool',*a],check=True); time.sleep(t)
-        if janela not in subprocess.run(['xdotool','search','--onlyvisible','--name','.'],capture_output=True,text=True).stdout.split(): break
-    else: shot('falha'); raise SystemExit('a janela de arquivos não fechou')
+    js('document.querySelector(".page-body .inline").scrollIntoView({block:"center"})'); js('window.tocar=HTMLInputElement.prototype.click;HTMLInputElement.prototype.click=()=>{}'); click(el('.page-body .inline button'))
+    # Sob controle do teste o WebKit não abre a janela de arquivos: o arquivo entra pelo campo que ela preencheria.
+    # Aberta, ela seria cancelada na hora, então o toque que a abre fica mudo durante esta parte.
+    typ(el('body > input[type=file]'),arq); js('HTMLInputElement.prototype.click=window.tocar')
     wait('document.querySelector(".page-body .form-ok")?.innerText.includes("Minha Anthropic: importado")'); os.remove(arq); print('importar provedor: ok')
     assert js('return document.querySelectorAll(".page-body .block input")[0].value')=='Minha Anthropic', 'o cartão não atualizou'
     shot('02-config')
@@ -97,7 +88,7 @@ else:
     wait('document.body.innerText.includes("Agora a Lívia vai ao farol")'); print('ONDE PARAMOS: ok')
     js('''const c=document.createElement("canvas");c.width=c.height=1800;const g=c.getContext("2d");g.fillStyle="#2a9d6f";g.fillRect(0,0,1800,1800);
       const b=Uint8Array.from(atob(c.toDataURL("image/png").split(",")[1]),x=>x.charCodeAt(0)),d=new DataTransfer();d.items.add(new File([b],"quadrado.png",{type:"image/png"}));
-      const i=document.querySelector("input[type=file]");i.files=d.files;i.dispatchEvent(new Event("change",{bubbles:true}))''')
+      const i=document.querySelector(".composer input[type=file]");i.files=d.files;i.dispatchEvent(new Event("change",{bubbles:true}))''')
     wait('document.querySelector(".pending img")'); shot('08-anexo'); typ(el('.box textarea'),'o que tem aqui?'); click(el('.send'))
     wait('document.body.innerText.includes("Vi a imagem")&&document.querySelector(".sent img")&&!document.querySelector(".pending")'); time.sleep(.3); shot('08-anexado')
     click(el('.sent button')); wait('document.querySelector(".picture img")'); js('history.back()'); wait('!document.querySelector(".picture")'); print('anexo: ok')
@@ -146,6 +137,11 @@ else:
     use('0',True); shot('12-previa'); click(el('[aria-label="Fechar prévia"]')); wait('!document.querySelector(".preview")')
     use('1',True); wait('document.querySelector(".preview-errors")?.innerText.includes("quebrou")'); shot('13-previa-erro')
     click(el('[aria-label="Fechar prévia"]')); wait('!document.querySelector(".preview")'); print('prévia: ok')
+    # Ela diz que fez sem fazer: a frase sai da tela, o app começa por ela, abre o resultado e devolve o defeito.
+    typ(el('.box textarea'),'escurece o fundo do app contador'); click(el('.send')); wait('document.body.innerText.includes("começou o trabalho de verdade")'); assert 'Escureci' not in js('return document.body.innerText'), 'a mentira ficou na tela'
+    wait('document.body.innerText.includes("agora é escuro")',40); js('document.querySelectorAll("details").forEach(d=>d.open=true)'); t=js('return document.body.textContent')
+    assert 'deu erro quando o app abriu' in t and 'sem erro' in t, 'o app não testou: '+t[-900:]
+    shot('13b-mentira'); print('mentira barrada e app testado: ok')
     # Conversa solta: entrega o zip no fim.
     arrasta(0); wait('document.querySelector(".hello")&&document.querySelector(".app").dataset.area=="chat"')
     # O aviso diz onde a conversa ficou, e Voltar leva até ela.
@@ -164,6 +160,38 @@ else:
     typ(el('.box textarea'),'faz um app contador verde'); click(el('.send')); wait('document.querySelector(".run-card")&&!document.querySelector(".working")')
     click(el('.side .row[aria-current=true]~[aria-label^="Opções"]')); click(el('.side .row[aria-current=true]~[aria-label^="Renomear"]')); clear(el('.confirm input')); typ(el('.confirm input'),'Backend'); btn('Salvar nome'); wait('document.querySelector(".title small")?.innerText=="Backend"'); time.sleep(.3); shot('16-conversas'); print('duas conversas no Code: ok')
     click(el('[aria-label="Central"]')); wait('document.querySelector(".cards")'); time.sleep(.3); shot('16-central')
+    # A tela de um plug-in roda de verdade: a ponte responde, o formulário envia e o dado fica guardado.
+    js('[...document.querySelectorAll(".central-open")].find(b=>b.innerText.includes("Lembretes")).click()'); wait('document.querySelector(".plugin-frame")')
+    rq('POST',S+'/frame',{'id':{'element-6066-11e4-a52e-4f735466cecf':el('.plugin-frame')}})
+    wait('typeof Lumna=="object"&&document.querySelector("form")')
+    assert js('try { parent.document; return false } catch { return true }'), 'o plug-in alcança o app'
+    js('const [t,q]=document.querySelectorAll("form input");t.value="Regar as plantas";q.value="2030-01-15T10:30";document.querySelector("form button.primary, button.primary").click()')
+    wait('document.body.innerText.includes("Regar as plantas")&&document.body.innerText.includes("1 lembrete")'); rq('POST',S+'/frame',{'id':None})
+    assert not js('return !!document.querySelector(".plugin-stage .preview-errors")'), 'o plug-in deu erro'
+    shot('16-plugin'); click(el('[aria-label="Central"]')); wait('document.querySelector(".cards")'); print('plug-in na tela: ok')
+    # Ela cria um chat de voz, o app confere a tela, e nele a conversa vai e volta sem tocar em mais nada.
+    js('window.__TAURI_INTERNALS__.invoke("lumna",{cmd:"chat_create",args:{title:"Pedido"}}).then(m=>window.__TAURI_INTERNALS__.invoke("lumna",{cmd:"send",args:{conversation_id:m.conversation.id,text:"construa um chat live",profile_id:m.conversation.profile_id}}).then(()=>window.pedido=m.conversation.id))'); wait('window.pedido')
+    fim=lambda: rq('POST',S+'/execute/async',{'script':'const f=arguments[0];window.__TAURI_INTERNALS__.invoke("lumna",{cmd:"conversation_open",args:{id:window.pedido}}).then(d=>f([d.tasks[0].status,d.messages.at(-1).text]),e=>f([String(e),""]))','args':[]})
+    for _ in range(60):
+        r=fim()
+        if r[0]!='running': break
+        time.sleep(.5)
+    assert r==['done','Criei o plug-in Chat ao vivo, na Central.'], r
+    js('location.reload()'); time.sleep(1.5); wait('document.querySelector("[aria-label=Central]")'); click(el('[aria-label="Central"]')); wait('document.querySelector(".cards")')
+    # Voz de mentira: fala um segundo e meio, cala dois, e assim por diante.
+    js('const c=new AudioContext(),o=c.createOscillator(),g=c.createGain(),d=c.createMediaStreamDestination();g.gain.value=0;o.connect(g).connect(d);o.start();c.resume();for(let i=0;i<60;i++){g.gain.setValueAtTime(.8,c.currentTime+1+i*3.5);g.gain.setValueAtTime(0,c.currentTime+2.5+i*3.5)}window.som=[c,o,g,d];MediaDevices.prototype.getUserMedia=async()=>d.stream.clone()')
+    js('[...document.querySelectorAll(".central-open")].find(b=>b.innerText.includes("Chat ao vivo")).click()'); wait('document.querySelector(".plugin-frame")')
+    moldura=lambda f: rq('POST',S+'/frame',{'id':{'element-6066-11e4-a52e-4f735466cecf':f} if f else None})
+    moldura(el('.plugin-frame')); wait('document.querySelector("#go")'); click(el('#go')); wait('document.body.innerText.includes("Ouvindo")')
+    moldura(None); wait('document.querySelector(".mic-on")'); shot('16b-microfone'); moldura(el('.plugin-frame'))
+    wait('document.querySelectorAll(".eu").length>=2&&document.querySelectorAll(".ela").length>=2',40); t=js('return document.body.innerText')
+    assert 'tá me ouvindo?' in t and 'Tô te ouvindo ao vivo. Pode continuar!' in t, t
+    moldura(None); shot('16c-ao-vivo'); assert not js('return !!document.querySelector(".plugin-stage .preview-errors")'), 'o chat ao vivo deu erro'
+    # Sair da tela no meio fecha o microfone.
+    click(el('[aria-label="Central"]')); wait('document.querySelector(".cards")'); assert not js('return !!document.querySelector(".mic-on")'); print('chat de voz ao vivo: ok')
+    # Editar a Central: a chave tira o cartão, e ele volta por ali mesmo.
+    click(el('.banner-edit')); wait('document.querySelector(".card-editor")'); click(el('.toggle[aria-label="Notícias"]')); wait('document.querySelector(".toggle[aria-label=\'Notícias\']")?.ariaChecked=="false"'); shot('16-editar')
+    click(el('.banner-edit')); wait('document.querySelector(".cards")&&![...document.querySelectorAll(".central-open")].some(b=>b.innerText.includes("Notícias"))'); print('editar a Central: ok')
     btn('Biblioteca'); wait('document.querySelectorAll(".shelf li").length>=3'); time.sleep(.5); shot('17-biblioteca')
     btn('Imagens'); wait('document.querySelector(".shelf img")?.naturalWidth>0&&[...document.querySelectorAll(".thumb")].every(t=>t.dataset.kind=="imagem")'); time.sleep(.3); shot('17-imagens'); print('imagens na biblioteca: ok'); click(el('[aria-label="Voltar"]'))
     # Cada área com a própria lista; os três pontinhos passam o projeto de uma para a outra.

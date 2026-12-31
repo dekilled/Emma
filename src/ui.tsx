@@ -1,6 +1,33 @@
 import { X } from "lucide-react";
 import { ReactNode, useEffect, useRef, useState } from "react";
 
+/** Pede arquivos à pessoa. O tipo e o tamanho são vistos antes de ler: um vídeo inteiro na memória
+ *  fecha o app no celular. No Android o seletor esconde .md e .xml, então `types` só é conferido na volta. */
+export function pickFiles({ image, types, max, multiple }: { image?: boolean; types?: string[]; max: number; multiple?: boolean }): Promise<File[]> {
+  return new Promise((ok, no) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.hidden = true;
+    input.multiple = !!multiple;
+    if (image) input.accept = "image/*";
+    else if (types && !/Android/i.test(navigator.userAgent)) input.accept = types.map((t) => "." + t).join(",");
+    input.onchange = () => {
+      const got = [...(input.files ?? [])];
+      input.remove();
+      for (const f of got) {
+        if (image && !f.type.startsWith("image/")) return no(`"${f.name}" não é uma imagem. Escolha uma foto ou um desenho.`);
+        if (types && !types.some((t) => f.name.toLowerCase().endsWith("." + t))) return no(`"${f.name}" não serve aqui. O arquivo precisa terminar em ${types.map((t) => "." + t).join(" ou ")}.`);
+        if (f.size > max * 1e6) return no(`"${f.name}" tem ${Math.ceil(f.size / 1e6)} MB. Aqui cabem até ${max} MB.`);
+      }
+      ok(got);
+    };
+    input.addEventListener("cancel", () => { input.remove(); ok([]); });
+    document.body.append(input);
+    input.click();
+  });
+}
+export const bytesOf = async (f: File) => new Uint8Array(await f.arrayBuffer());
+
 /** Telas abertas, da mais antiga para a de cima. Só a de cima reage ao voltar. */
 const stack: { close: () => void }[] = [];
 let ignore = 0;

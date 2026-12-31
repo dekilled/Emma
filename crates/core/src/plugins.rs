@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
-pub const PERMISSIONS: [&str; 3] = ["storage", "http", "notify"];
+pub const PERMISSIONS: [&str; 5] = ["storage", "http", "notify", "voice", "emma"];
 const MAX_HTML: usize = 512 * 1024;
 const MAX_MANIFEST: usize = 64 * 1024;
 const MAX_DATA: usize = 1024 * 1024;
@@ -83,6 +83,79 @@ fn action_permission(kind: &str) -> Option<&'static str> {
     }
 }
 
+/// Limite dos provedores para nome de ferramenta.
+pub const TOOL_NAME_MAX: usize = 64;
+
+pub fn tool_id(plugin: &str, tool: &str) -> String {
+    format!("plugin_{plugin}_{tool}")
+}
+
+/// As ferramentas dos plug-ins vão em todo pedido ao modelo: uma mal descrita derrubaria
+/// a conversa inteira, então o formato é conferido antes. Nulo quer dizer "sem parâmetros".
+pub fn schema_problem(schema: &Value) -> Option<String> {
+    if schema.is_null() {
+        return None;
+    }
+    if schema["type"] != "object" {
+        return Some("o topo precisa ter \"type\": \"object\"".into());
+    }
+    if ["oneOf", "anyOf", "allOf"].iter().any(|k| schema.get(k).is_some()) {
+        return Some("oneOf, anyOf e allOf não podem ficar no topo".into());
+    }
+    part_problem(schema, "input_schema")
+}
+
+fn part_problem(v: &Value, at: &str) -> Option<String> {
+    const TYPES: [&str; 7] = ["string", "number", "integer", "boolean", "array", "object", "null"];
+    if v.is_boolean() {
+        return None;
+    }
+    let Some(o) = v.as_object() else { return Some(format!("{at} precisa ser um objeto")) };
+    let known = |t: &Value| t.as_str().is_some_and(|t| TYPES.contains(&t));
+    for (k, x) in o {
+        let bad = match k.as_str() {
+            "type" => !(known(x) || x.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(known))),
+            "description" | "title" | "format" | "pattern" => !x.is_string(),
+            "enum" => x.as_array().is_none_or(|a| a.is_empty()),
+            "required" => x.as_array().is_none_or(|a| a.iter().any(|r| !r.is_string())),
+            "minimum" | "maximum" | "minLength" | "maxLength" | "minItems" | "maxItems" => !x.is_number(),
+            "properties" => match x.as_object() {
+                None => true,
+                Some(ps) => {
+                    if let Some(name) = ps.keys().find(|n| n.is_empty() || n.len() > 64 || !n.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))) {
+                        return Some(format!("o campo \"{name}\" só pode ter letras sem acento, números, ponto, hífen e underline"));
+                    }
+                    if let Some(p) = ps.iter().find_map(|(n, p)| part_problem(p, n)) {
+                        return Some(p);
+                    }
+                    false
+                }
+            },
+            "items" | "additionalProperties" => {
+                if let Some(p) = part_problem(x, k) {
+                    return Some(p);
+                }
+                false
+            }
+            "anyOf" | "oneOf" | "allOf" => match x.as_array() {
+                None => true,
+                Some(a) if a.is_empty() => true,
+                Some(a) => {
+                    if let Some(p) = a.iter().find_map(|p| part_problem(p, k)) {
+                        return Some(p);
+                    }
+                    false
+                }
+            },
+            _ => false,
+        };
+        if bad {
+            return Some(format!("{k} está errado em {at}"));
+        }
+    }
+    None
+}
+
 pub fn validate(m: &Manifest, html: &str) -> Result<()> {
     if !slug_ok(&m.id) {
         return err("O id do plug-in precisa ser um slug: letras minúsculas, números e hífen, de 2 a 41 caracteres.");
@@ -123,6 +196,12 @@ pub fn validate(m: &Manifest, html: &str) -> Result<()> {
             return err(format!("Ferramenta repetida: {}", t.name));
         }
         names.push(t.name.clone());
+        if tool_id(&m.id, &t.name).len() > TOOL_NAME_MAX {
+            return err(format!("O nome da ferramenta {} ficou comprido demais junto com o id do plug-in. Encurte um dos dois.", t.name));
+        }
+        if let Some(why) = schema_problem(&t.input_schema) {
+            return err(format!("O input_schema da ferramenta {} está inválido: {why}. O formato é {{\"type\":\"object\",\"properties\":{{\"campo\":{{\"type\":\"string\",\"description\":\"...\"}}}},\"required\":[\"campo\"]}}.", t.name));
+        }
         let kind = t.action["kind"].as_str().unwrap_or("");
         let Some(perm) = action_permission(kind) else {
             return err(format!("Ação desconhecida na ferramenta {}: {kind}. Use storage_get, storage_set, storage_append, storage_delete, http_get ou notify.", t.name));
@@ -205,6 +284,49 @@ pub fn html(root: &Path, id: &str) -> Result<String> {
     Ok(std::fs::read_to_string(dir_of(root, id)?.join("index.html"))?)
 }
 
+/// A tela pronta para a moldura: política de segurança, tema e ponte vêm antes do código dele.
+/// Ela tem endereço próprio porque uma moldura com `srcDoc` herda a política do app,
+/// que barra todo script embutido.
+pub fn page(root: &Path, id: &str) -> Result<String> {
+    let body = html(root, id)?;
+    let p = get(root, id)?;
+    // Imagem de fora também é internet: sem a permissão, seria um jeito de vazar dados.
+    let img = if p.manifest.permissions.iter().any(|x| x == "http") { " https:" } else { "" };
+    let perms = serde_json::to_string(&p.manifest.permissions)?.replace('<', "\\u003c");
+    let head = format!(
+        "<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; \
+         img-src data: blob:{img}; media-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'\">\
+         <style>{}</style><script>{}</script>",
+        include_str!("plugin.css"),
+        include_str!("plugin.js").replace("__PERMISSOES__", &perms),
+    );
+    // O erro sai com a linha do HTML dela, não com a da página montada.
+    Ok(head.replace("__LINHAS__", &head.matches('\n').count().to_string()) + &body)
+}
+
+/// O que o app viu ao abrir a tela e tocar nos botões. Some quando a tela muda.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Check {
+    #[serde(default)]
+    pub problems: Vec<String>,
+    /// Botões que não fizeram nada quando tocados.
+    #[serde(default)]
+    pub dead: Vec<String>,
+    #[serde(default)]
+    pub buttons: usize,
+}
+
+pub fn save_check(root: &Path, id: &str, c: &Check) -> Result<()> {
+    std::fs::write(dir_of(root, id)?.join("check.json"), serde_json::to_string(c)?)?;
+    Ok(())
+}
+
+pub fn last_check(root: &Path, id: &str) -> Option<Check> {
+    let dir = dir_of(root, id).ok()?;
+    serde_json::from_str(&std::fs::read_to_string(dir.join("check.json")).ok()?).ok()
+}
+
 /// Recibo conferido no disco: manifesto presente, íntegro e com o id certo,
 /// tela presente e não vazia. É isto que o ledger aceita como gravação de plug-in —
 /// plug-in mora na pasta de dados do app, não na pasta do projeto.
@@ -222,7 +344,9 @@ pub fn verify_on_disk(root: &Path, id: &str) -> Result<Plugin> {
     }
     let html = std::fs::read_to_string(dir.join("index.html"))
         .map_err(|_| crate::Error(format!("A tela do plug-in \"{id}\" não está no disco.")))?;
-    validate(&manifest, &html)?;
+    if html.trim().is_empty() {
+        return err(format!("A tela do plug-in \"{id}\" está vazia no disco."));
+    }
     get(root, id)
 }
 
@@ -238,6 +362,13 @@ pub fn quality_notes(html: &str) -> Vec<String> {
             || low.contains(&format!(" {name} "))
     };
     let mut notes = vec![];
+    // Dentro da moldura isolada o navegador nega estes; o caminho é a ponte.
+    if ["speechrecognition", "getusermedia", "mediarecorder", "speechsynthesis"].iter().any(|x| low.contains(x)) {
+        notes.push("a tela tenta usar o microfone ou a voz do navegador, que não funcionam aqui: use Lumna.voice.listen e Lumna.voice.say, com a permissão voice".into());
+    }
+    if ["localstorage", "sessionstorage", "indexeddb"].iter().any(|x| low.contains(x)) {
+        notes.push("localStorage, sessionStorage e IndexedDB não existem na tela: guarde com Lumna.storage, com a permissão storage".into());
+    }
     if !has_class("screen") {
         notes.push("a tela não usa a estrutura de tela cheia do tema (.screen); sem ela o plug-in vira um retângulo solto".into());
     }
@@ -247,7 +378,7 @@ pub fn quality_notes(html: &str) -> Vec<String> {
     if !["panel", "rows", "row", "chips"].iter().any(|c| has_class(c)) {
         notes.push("o conteúdo não usa painéis nem listas do tema (.panel, .rows, .chips); texto solto parece inacabado".into());
     }
-    if (low.contains("<ul") || low.contains("storage.get") || low.contains("http(")) && !has_class("empty") {
+    if (low.contains("<ul") || low.contains("http(")) && !has_class("empty") {
         notes.push("falta o estado vazio (.empty): quando não houver nada para mostrar, a tela precisa dizer isso com carinho, não ficar em branco".into());
     }
     if low.contains("background:#fff") || low.contains("background: #fff") || low.contains("background:white") || low.contains("background: white") {
@@ -287,6 +418,7 @@ pub fn update(root: &Path, id: &str, manifest: Option<&Manifest>, html: Option<&
     validate(&new_manifest, &new_html)?;
     std::fs::write(dir.join("manifest.json"), serde_json::to_string_pretty(&new_manifest)?)?;
     std::fs::write(dir.join("index.html"), &new_html)?;
+    let _ = std::fs::remove_file(dir.join("check.json"));
     verify_on_disk(root, id)
 }
 
@@ -353,6 +485,16 @@ fn need(p: &Plugin, perm: &str) -> Result<()> {
     }
 }
 
+/// O plug-in está aceso e declarou a permissão.
+pub fn allowed(root: &Path, id: &str, perm: &str) -> Result<Plugin> {
+    let p = get(root, id)?;
+    if !p.enabled {
+        return err(format!("O plug-in \"{}\" está desativado.", p.manifest.name));
+    }
+    need(&p, perm)?;
+    Ok(p)
+}
+
 pub fn storage(root: &Path, id: &str, op: &str, key: &str, value: Option<Value>) -> Result<Value> {
     let p = get(root, id)?;
     if !p.enabled {
@@ -391,28 +533,46 @@ pub fn storage(root: &Path, id: &str, op: &str, key: &str, value: Option<Value>)
 
 // ---- HTTP pelo lado nativo ----
 
-pub fn http_get(url: &str) -> Result<Value> {
-    let parsed = reqwest::Url::parse(url).map_err(|_| crate::Error(format!("URL inválida: {url}")))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
+/// Só endereço público da internet.
+fn public(url: &reqwest::Url) -> Result<()> {
+    if !matches!(url.scheme(), "http" | "https") {
         return err("Só http e https.");
     }
-    let host = parsed.host_str().unwrap_or("");
+    let host = url.host_str().unwrap_or("").trim_matches(['[', ']']).to_string();
     let private = host == "localhost"
+        || host.ends_with(".localhost")
         || host.parse::<std::net::IpAddr>().is_ok_and(|ip| match ip {
-            std::net::IpAddr::V4(v) => v.is_private() || v.is_loopback() || v.is_link_local(),
-            std::net::IpAddr::V6(v) => v.is_loopback(),
+            std::net::IpAddr::V4(v) => v.is_private() || v.is_loopback() || v.is_link_local() || v.is_unspecified(),
+            std::net::IpAddr::V6(v) => v.is_loopback() || v.is_unspecified(),
         });
-    if private {
-        return err("Plug-in não acessa endereços da rede local.");
+    if private { err("Plug-in não acessa endereços da rede local.") } else { Ok(()) }
+}
+
+pub fn http_get(url: &str) -> Result<Value> {
+    let parsed = reqwest::Url::parse(url).map_err(|_| crate::Error(format!("URL inválida: {url}")))?;
+    public(&parsed)?;
+    // O cliente bloqueante derruba a tarefa se rodar numa thread do motor assíncrono; por isso a própria.
+    let run = move || std::thread::spawn(move || fetch(parsed)).join().unwrap_or_else(|_| err("A busca parou no meio."));
+    match tokio::runtime::Handle::try_current() {
+        Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(run),
+        _ => run(),
     }
+}
+
+fn fetch(url: reqwest::Url) -> Result<Value> {
+    use std::io::Read;
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
-        .user_agent("Lumna/0.4 (plug-in)")
+        .redirect(reqwest::redirect::Policy::custom(|a| {
+            if a.previous().len() > 5 || public(a.url()).is_err() { a.stop() } else { a.follow() }
+        }))
+        .user_agent("Lumna (plug-in)")
         .build()
         .map_err(|e| crate::Error(format!("HTTP: {e}")))?;
-    let resp = client.get(parsed).send().map_err(|e| crate::Error(format!("Não consegui buscar {url}: {e}")))?;
+    let resp = client.get(url.clone()).send().map_err(|e| crate::Error(format!("Não consegui buscar {url}: {e}")))?;
     let status = resp.status().as_u16();
-    let bytes = resp.bytes().map_err(|e| crate::Error(format!("HTTP: {e}")))?;
+    let mut bytes = vec![];
+    resp.take(MAX_HTTP as u64 + 1).read_to_end(&mut bytes).map_err(|e| crate::Error(format!("HTTP: {e}")))?;
     if bytes.len() > MAX_HTTP {
         return err("A resposta passou de 2 MB.");
     }
@@ -576,6 +736,28 @@ fn seeds() -> Vec<(Manifest, &'static str)> {
 mod tests {
     use super::*;
 
+    /// A lista que a Emma lê acompanha o app: seção nova, permissão nova ou função nova da ponte
+    /// sem explicação para ela para aqui.
+    #[test]
+    fn a_emma_conhece_o_app() {
+        let app = crate::context::APP;
+        let screens = include_str!("../../../src/Settings.tsx");
+        let names: Vec<_> = screens.lines().filter(|l| l.contains("{ key: \"") && l.contains("hint:")).map(|l| l.split("name: \"").nth(1).unwrap().split('"').next().unwrap()).collect();
+        assert!(names.len() >= 7, "{names:?}");
+        for n in names {
+            assert!(app.contains(n), "app.md não fala da seção {n}");
+        }
+        let defs = crate::tools::defs(true, "chat", false, &[], &[]);
+        let create = defs.iter().find(|t| t.name == "plugin_create").unwrap();
+        let text = format!("{} {}", create.description, create.schema);
+        for p in PERMISSIONS {
+            assert!(text.contains(p), "falta a permissão {p}");
+        }
+        for m in include_str!("plugin.js").split("call(\"").skip(1).map(|x| x.split('"').next().unwrap()).filter(|m| m.contains('.') && *m != "settings.get" && *m != "http.get") {
+            assert!(text.contains(m), "falta {m} na explicação da ponte");
+        }
+    }
+
     fn manifest() -> Manifest {
         serde_json::from_value(json!({
             "id": "teste", "name": "Teste", "permissions": ["storage"],
@@ -681,7 +863,42 @@ mod tests {
     }
 
     #[test]
+    fn ferramenta_mal_descrita_nao_entra() {
+        let ok = |v: Value| schema_problem(&v).is_none();
+        assert!(ok(Value::Null));
+        assert!(ok(json!({"type": "object", "properties": {"a": {"type": ["string", "null"]}, "l": {"type": "array", "items": {"type": "number"}}}, "required": ["a"]})));
+        for ruim in [json!({"type": "string"}), json!({"a": "texto"}), json!({"type": "object", "properties": {"a": "texto"}}),
+            json!({"type": "object", "properties": {"a": {"type": "texto"}}}), json!({"type": "object", "properties": {"data início": {"type": "string"}}}),
+            json!({"type": "object", "properties": {}, "required": "a"}), json!([])] {
+            assert!(!ok(ruim.clone()), "{ruim}");
+        }
+        let mut m = manifest();
+        m.tools[0].input_schema = json!({"type": "string"});
+        assert!(validate(&m, "<p>oi</p>").is_err());
+        let mut m = manifest();
+        m.id = "a".repeat(41);
+        m.tools[0].name = "b".repeat(30);
+        assert!(validate(&m, "<p>oi</p>").is_err());
+    }
+
+    #[test]
+    fn tela_sai_com_ponte_e_politica_propria() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        create(root, &manifest(), "<p>oi</p>").unwrap();
+        let p = page(root, "teste").unwrap();
+        assert!(p.contains("window.Lumna") && p.contains(r#"const can = ["storage"]"#) && p.ends_with("<p>oi</p>"));
+        assert!(p.contains("img-src data: blob:;"), "sem internet, imagem de fora não entra");
+        assert!(page(root, "noticias").unwrap().contains("img-src data: blob: https:;"));
+        save_check(root, "teste", &Check { problems: vec!["x".into()], ..Default::default() }).unwrap();
+        assert!(last_check(root, "teste").is_some());
+        update(root, "teste", None, Some("<p>novo</p>")).unwrap();
+        assert!(last_check(root, "teste").is_none(), "tela nova, conferência nova");
+    }
+
+    #[test]
     fn http_recusa_rede_local() {
+        assert!(http_get("http://[::1]/x").is_err());
         assert!(http_get("http://127.0.0.1:8080/x").is_err());
         assert!(http_get("file:///etc/passwd").is_err());
     }

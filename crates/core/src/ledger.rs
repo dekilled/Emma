@@ -7,7 +7,7 @@
 
 use crate::gate;
 use crate::model::Action;
-use crate::{files, plugins, tools};
+use crate::{files, plugins, tools, truth};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -22,6 +22,33 @@ pub struct FileState {
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     files: BTreeMap<String, FileState>,
+    /// Texto das telas como estavam, para saber se foi mesmo a cor ou a letra que mudou.
+    text: BTreeMap<String, String>,
+}
+
+/// Arquivo que faz parte de um app: código, estilo ou página.
+fn is_code(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, e)| {
+        matches!(e.to_lowercase().as_str(), "html" | "htm" | "css" | "scss" | "js" | "mjs" | "ts" | "tsx" | "jsx" | "vue" | "svelte" | "rs" | "py" | "go" | "java" | "kt" | "c" | "cpp" | "cs" | "php" | "rb" | "sh" | "sql" | "lua" | "gd")
+    })
+}
+fn is_screen(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, e)| matches!(e.to_lowercase().as_str(), "html" | "htm" | "css" | "scss" | "js" | "mjs" | "ts" | "tsx" | "jsx" | "vue" | "svelte" | "svg"))
+}
+
+/// A foto guarda também o texto das telas.
+pub fn photo(root: &Path) -> Snapshot {
+    let mut s = snapshot(root);
+    let mut left = 8_000_000;
+    for (path, state) in s.files.iter().filter(|(p, _)| is_screen(p)) {
+        if state.size < 400_000 && state.size <= left {
+            left -= state.size;
+            if let Ok(t) = std::fs::read_to_string(root.join(path)) {
+                s.text.insert(path.clone(), t);
+            }
+        }
+    }
+    s
 }
 
 /// Foto leve da pasta no começo da tarefa. Serve para saber o que mudou durante ela sem
@@ -29,7 +56,7 @@ pub struct Snapshot {
 pub fn snapshot(root: &Path) -> Snapshot {
     let mut out = BTreeMap::new();
     let Ok(list) = files::list(root) else {
-        return Snapshot { files: out };
+        return Snapshot { files: out, text: BTreeMap::new() };
     };
 
     for file in list {
@@ -41,7 +68,7 @@ pub fn snapshot(root: &Path) -> Snapshot {
         out.insert(tools::norm(&file.path), FileState { size: file.size, fingerprint });
     }
 
-    Snapshot { files: out }
+    Snapshot { files: out, text: BTreeMap::new() }
 }
 
 fn fingerprint(bytes: &[u8]) -> u64 {
@@ -132,6 +159,11 @@ const TEST_CLAIMS: &[&str] = &[
     "build passou", "compilação passou", "compilacao passou",
 ];
 
+/// Dizer que roda também é dizer que testou.
+const RUNS_CLAIMS: &[&str] = &["funciona", "sem erro", "rodando", "roda", "rodou", "conferi", "testado", "testada"];
+
+const PUSH_CLAIMS: &[&str] = &["fiz o push", "fiz push", "dei push", "push feito", "enviei pro github", "enviei para o github", "subi pro github", "subi para o github", "mandei pro github", "já está no github", "já tá no github"];
+
 const COMMIT_CLAIMS: &[&str] = &[
     "commitei", "commit feito", "commitado", "já está no commit", "ja esta no commit",
 ];
@@ -196,6 +228,18 @@ fn claims_file_write(reply: &str) -> bool {
     })
 }
 
+/// "Deixei as fichas em dia", "criei o capítulo e as fichas".
+fn claims_on(reply: &str, stem: &str) -> bool {
+    truth::spans(reply).into_iter().any(|r| {
+        let s = &reply[r];
+        let w = truth::words(s);
+        let near = w.iter().position(|x| x.starts_with(stem)).is_some_and(|i| {
+            !w[i.saturating_sub(2)..i].iter().any(|x| matches!(x.as_str(), "seguindo" | "com" | "conforme" | "das" | "nas" | "da" | "pelas" | "li"))
+        });
+        near && truth::did(s).is_some()
+    })
+}
+
 /// O que ela afirmou sobre plug-in: criar/atualizar, apagar ou ligar/desligar.
 #[derive(PartialEq, Clone, Copy)]
 enum PluginClaim {
@@ -248,6 +292,11 @@ fn plugin_receipt_ok(plugins_root: &Path, action: &Action) -> bool {
         }),
         _ => false,
     }
+}
+
+/// A palavra é um caminho de arquivo?
+pub fn is_path(word: &str) -> bool {
+    !paths_in(word).is_empty()
 }
 
 fn paths_in(text: &str) -> Vec<String> {
@@ -303,7 +352,7 @@ fn mentions_pending(reply: &str, path: &str) -> bool {
     sentences(reply).iter().any(|sentence| {
         let low = sentence.to_lowercase();
         low.contains(&path.to_lowercase())
-            && ["não", "nao", "falta", "faltou", "pendente", "não consegui", "nao consegui"]
+            && ["não", "nao", "falta", "faltou", "pendente", "já estava", "sem mudança", "igual"]
                 .iter()
                 .any(|word| low.contains(word))
     })
@@ -379,20 +428,176 @@ fn old_path_is_present(path: &str, after: &Snapshot) -> bool {
         == 1
 }
 
+/// O que o app sabe da tarefa, sem perguntar ao modelo.
+pub struct Seen<'a> {
+    pub root: &'a Path,
+    pub plugins: &'a Path,
+    pub request: &'a str,
+    pub actions: &'a [Action],
+    pub before: &'a Snapshot,
+    /// A pasta agora.
+    pub after: Snapshot,
+    pub front: bool,
+    pub past_writes: bool,
+    /// Voltou no meio: a foto inicial já pode ter as gravações dela, e não prova que nada mudou.
+    pub resumed: bool,
+    /// Como terminou o último trabalho desta conversa, quando não foi com sucesso.
+    pub last_work: Option<&'a str>,
+}
+
+/// O detalhe de uma gravação que deixou o arquivo como estava. A ferramenta devolve isso como falha.
+pub const SAME: &str = "Nada mudou";
+
+impl Seen<'_> {
+    fn hands(&self) -> bool {
+        truth::needs_hands(self.request)
+    }
+
+    /// Arquivos que esta tarefa gravou e que estão mesmo diferentes de como estavam.
+    pub fn changed(&self) -> BTreeSet<String> {
+        let after = &self.after;
+        let moved = changed_paths(self.before, after);
+        self.actions
+            .iter()
+            .filter(|a| tools::is_write(&a.tool) && (a.ok || self.resumed && a.detail.starts_with(SAME)))
+            .map(|a| tools::norm(&a.target))
+            .filter(|p| after.files.get(p).is_some_and(|s| s.size > 0) && (self.resumed || moved.contains(p)))
+            .collect()
+    }
+
+    /// Algo ficou diferente por causa desta tarefa? Anotar na memória só conta quando era isso o pedido.
+    pub fn acted(&self) -> bool {
+        !self.changed().is_empty()
+            || self.actions.iter().any(|a| {
+                a.ok && tools::changes_something(&a.tool) && !tools::is_write(&a.tool)
+                    && (!matches!(a.tool.as_str(), "update_memory" | "remember") || !self.hands())
+            })
+    }
+
+    pub fn read(&self) -> bool {
+        self.has(Receipt::Read)
+    }
+
+    fn has(&self, kind: Receipt) -> bool {
+        self.actions.iter().any(|a| a.ok && receipt(&a.tool) == Some(kind))
+    }
+
+    /// Páginas que o app precisa abrir para saber se o que ela mexeu funciona.
+    pub fn pages(&self) -> Vec<String> {
+        let mut out = BTreeSet::new();
+        for p in self.changed().iter().filter(|p| is_screen(p)) {
+            if p.ends_with(".html") || p.ends_with(".htm") {
+                out.insert(p.clone());
+                continue;
+            }
+            let mut dir = p.as_str();
+            loop {
+                dir = dir.rsplit_once('/').map_or("", |(d, _)| d);
+                let page = if dir.is_empty() { "index.html".into() } else { format!("{dir}/index.html") };
+                if self.after.files.contains_key(&page) {
+                    out.insert(page);
+                    break;
+                }
+                if dir.is_empty() {
+                    break;
+                }
+            }
+        }
+        out.into_iter().take(3).collect()
+    }
+
+    /// Estado das telas, para só abrir de novo quando mudaram.
+    pub fn screens(&self) -> u64 {
+        let all: String = self.after.files.iter().filter(|(p, _)| is_screen(p) || p.ends_with(".json")).map(|(p, s)| format!("{p}{}", s.fingerprint)).collect();
+        fingerprint(all.as_bytes())
+    }
+
+    /// O que ela entregou quebrado, visto no próprio arquivo ou na tela que o app abriu.
+    pub fn broken(&self) -> Vec<String> {
+        let mut out = vec![];
+        for p in self.changed() {
+            let Ok(text) = std::fs::read_to_string(self.root.join(&p)) else { continue };
+            let strict = p.ends_with(".json") && !p.contains("tsconfig") && !p.starts_with('.');
+            if let (true, Err(e)) = (strict, serde_json::from_str::<serde_json::Value>(&text)) {
+                out.push(format!("{p} não é um JSON válido ({e})"));
+            }
+            if let Some(l) = is_code(&p).then(|| truth::left_out(&text)).flatten() {
+                out.push(format!("{p} ficou pela metade: \"{l}\""));
+            }
+        }
+        let mut last: BTreeMap<&str, &Action> = BTreeMap::new();
+        // Página que voltou a ser como era antes da tarefa não conta contra ela.
+        let pages = self.pages();
+        for a in self.actions.iter().filter(|a| a.tool == "app_check" && pages.contains(&a.target)) {
+            last.insert(&a.target, a);
+        }
+        out.extend(last.values().filter(|a| !a.ok).map(|a| format!("{}: {}", a.target, a.detail)));
+        out
+    }
+
+    /// Frases que o registro e o disco não sustentam.
+    pub fn unverified(&self, reply: &str) -> Vec<String> {
+        // "Escrevi um pra você:" com o texto logo abaixo já se cumpriu, quando ele não pediu arquivo.
+        let own = if self.hands() { reply.to_string() } else { truth::without(reply, truth::intro) };
+        let mut out = unverified_claims(self, &own);
+        self.describe(&own, &mut out);
+        out
+    }
+
+    /// Descreveu uma mudança que os arquivos não mostram.
+    fn describe(&self, reply: &str, out: &mut Vec<String>) {
+        let mine = self.changed();
+        let started = self.actions.iter().any(|a| a.ok && tools::manages(&a.tool) && a.tool != "make_workspace");
+        let sentences: Vec<&str> = truth::spans(reply).into_iter().map(|r| reply[r].trim()).collect();
+        if self.front {
+            let claim = sentences.iter().filter_map(|s| truth::did(s)).find(|v| !truth::KEPT.contains(&v.as_str()));
+            if let (Some(v), true) = (&claim, started && !self.acted()) {
+                push_issue(out, format!("ela disse \"{v}\", mas o trabalho só começou agora"));
+            }
+            if let (Some(how), false, false) = (self.last_work, self.hands(), started) {
+                if !truth::admits(reply) && (claim.is_some() || says(reply, COMPLETION_CLAIMS)) {
+                    push_issue(out, format!("ela disse que terminou, mas o último trabalho desta conversa {how}"));
+                }
+            }
+            return;
+        }
+        for s in &sentences {
+            for n in truth::chapters(s) {
+                let named = paths_in(s).iter().any(|p| path_is_verified(p, &mine));
+                if !named && !mine.iter().any(|p| truth::holds_chapter(p, &std::fs::read_to_string(self.root.join(p)).unwrap_or_default(), n)) {
+                    push_issue(out, format!("ela entregou o capítulo {n}, mas nenhum arquivo gravado nesta tarefa é o capítulo {n}"));
+                }
+            }
+        }
+        if !truth::admits(reply) {
+            for n in truth::asked_chapters(self.request) {
+                if !mine.iter().any(|p| truth::holds_chapter(p, &std::fs::read_to_string(self.root.join(p)).unwrap_or_default(), n)) {
+                    push_issue(out, format!("ele pediu o capítulo {n}, e nenhum arquivo gravado nesta tarefa é o capítulo {n}"));
+                }
+            }
+        }
+        if self.resumed || truth::is_story(self.request) || truth::admits(reply) {
+            return;
+        }
+        if truth::wants_code(self.request) && !mine.is_empty() && !mine.iter().any(|p| is_code(p) || is_screen(p)) && !self.actions.iter().any(|a| a.ok && a.tool.starts_with("plugin_")) {
+            push_issue(out, "ele pediu algo no app, e nenhum arquivo de código ou de tela mudou".into());
+        }
+        for (name, _, keys) in truth::topics(self.request) {
+            let moved = mine.iter().any(|p| {
+                let now = std::fs::read_to_string(self.root.join(p)).unwrap_or_default();
+                is_screen(p) && truth::marks(&now, keys) != truth::marks(self.before.text.get(p).map_or("", String::as_str), keys)
+            });
+            // Sem tela nenhuma no projeto, a cor pode ser de outra coisa.
+            if !moved && self.after.files.keys().any(|p| is_screen(p)) {
+                push_issue(out, format!("ele pediu para mexer em {name}, e nenhum arquivo de tela mudou nisso"));
+            }
+        }
+    }
+}
+
 /// Afirmações da resposta que o registro e o disco não sustentam.
-#[allow(clippy::too_many_arguments)]
-pub fn unverified_claims(
-    root: &Path,
-    plugins_root: &Path,
-    request: &str,
-    reply: &str,
-    actions: &[Action],
-    before: &Snapshot,
-    front: bool,
-    past_writes: bool,
-) -> Vec<String> {
-    let after = snapshot(root);
-    let changed = changed_paths(before, &after);
+fn unverified_claims(seen: &Seen, reply: &str) -> Vec<String> {
+    let Seen { plugins: plugins_root, request, actions, front, past_writes, ref after, .. } = *seen;
     let ok: Vec<&Action> = actions.iter().filter(|a| a.ok).collect();
 
     let write_targets: BTreeSet<String> = ok
@@ -400,14 +605,7 @@ pub fn unverified_claims(
         .filter(|a| tools::is_write(&a.tool))
         .map(|a| tools::norm(&a.target))
         .collect();
-
-    // Recibo de gravação + arquivo presente e não vazio. A mudança desde a foto inicial é
-    // evidência extra, mas não é exigida numa retomada, quando a gravação foi antes da foto.
-    let verified_writes: BTreeSet<String> = write_targets
-        .iter()
-        .filter(|path| after.files.get(*path).is_some_and(|state| state.size > 0))
-        .cloned()
-        .collect();
+    let verified_writes = seen.changed();
 
     // Recibos de plug-in conferidos no disco. Valem para afirmação de plug-in e para
     // o "pronto" do pedido; não provam arquivo de projeto nenhum.
@@ -420,10 +618,21 @@ pub fn unverified_claims(
         matches!(a.tool.as_str(), "plugin_create" | "plugin_update" | "plugin_import")
     });
 
+    let mut issues = Vec::new();
+    // Gravado não é o mesmo que funcionando: o app abriu a tela e guardou o que viu.
+    let mut tested = false;
+    for id in plugin_ok.iter().filter(|a| matches!(a.tool.as_str(), "plugin_create" | "plugin_update")).map(|a| a.target.trim()).collect::<BTreeSet<_>>() {
+        let Some(c) = plugins::last_check(plugins_root, id) else { continue };
+        if c.problems.is_empty() {
+            tested = true;
+        } else if !truth::admits(reply) {
+            push_issue(&mut issues, format!("o plug-in {id} foi gravado, mas a tela dele deu erro quando o app abriu: {}", c.problems.join("; ")));
+        }
+    }
+
     let expected = expected_files(request);
     let file_claim = claims_file_write(reply);
     let completion_claim = says(reply, COMPLETION_CLAIMS);
-    let mut issues = Vec::new();
 
     for claim in plugin_claims(reply) {
         let sustained = match claim {
@@ -468,7 +677,7 @@ pub fn unverified_claims(
         if plugin_write_ok && matches!(path.rsplit('/').next(), Some("manifest.json" | "index.html")) {
             continue;
         }
-        let old_but_present = front && past_writes && old_path_is_present(&path, &after);
+        let old_but_present = front && past_writes && old_path_is_present(&path, after);
         if !path_is_verified(&path, &verified_writes) && !old_but_present && !mentions_pending(reply, &path) {
             push_issue(
                 &mut issues,
@@ -502,12 +711,7 @@ pub fn unverified_claims(
         }
     }
 
-    let read_ok = ok.iter().any(|a| {
-        matches!(
-            a.tool.as_str(),
-            "read_file" | "read_records" | "search_memory" | "look_workspace" | "list_files" | "plugin_read" | "plugin_list"
-        )
-    });
+    let read_ok = seen.has(Receipt::Read);
     if says(reply, READ_CLAIMS) && !read_ok {
         push_issue(
             &mut issues,
@@ -515,31 +719,34 @@ pub fn unverified_claims(
         );
     }
 
-    let memory_ok = ok.iter().any(|a| matches!(a.tool.as_str(), "update_memory" | "remember"));
-    if says(reply, MEMORY_CLAIMS) && !memory_ok {
+    let memory_ok = seen.has(Receipt::Memory);
+    if (says(reply, MEMORY_CLAIMS) || claims_on(reply, "memória")) && !memory_ok {
         push_issue(
             &mut issues,
             "ela afirmou ter atualizado a memória, mas nenhuma atualização de memória consta nesta tarefa".into(),
         );
     }
 
-    let records_ok = ok.iter().any(|a| a.tool == "save_records");
-    if says(reply, RECORD_CLAIMS) && !records_ok {
+    let records_ok = seen.has(Receipt::Records) || verified_writes.iter().any(|p| p.to_lowercase().contains("ficha"));
+    if (says(reply, RECORD_CLAIMS) || claims_on(reply, "ficha")) && !records_ok {
         push_issue(
             &mut issues,
             "ela afirmou ter gravado fichas, mas nenhuma gravação de fichas consta nesta tarefa".into(),
         );
     }
 
-    // O núcleo não tem ferramenta de terminal/teste para a Emma. Sem recibo, não há teste feito.
-    if says(reply, TEST_CLAIMS) {
+    // Teste é o que o app rodou: a tela aberta por ele, sem erro. O que não abre na prévia ninguém rodou.
+    let app_ok = seen.has(Receipt::Test);
+    let ran = tested || app_ok && !verified_writes.iter().any(|p| is_code(p) && !is_screen(p));
+    let code = !front && verified_writes.iter().any(|p| is_code(p));
+    if (says(reply, TEST_CLAIMS) || code && says(reply, RUNS_CLAIMS)) && !ran {
         push_issue(
             &mut issues,
-            "ela afirmou ter testado ou compilado, mas o app não executou teste nem compilação nesta tarefa".into(),
+            "ela disse que testou ou que funciona, mas nada foi executado nesta tarefa".into(),
         );
     }
 
-    let commit_ok = ok.iter().any(|a| a.tool == "commit");
+    let commit_ok = seen.has(Receipt::Commit);
     if says(reply, COMMIT_CLAIMS) && !commit_ok {
         push_issue(
             &mut issues,
@@ -547,16 +754,45 @@ pub fn unverified_claims(
         );
     }
 
-    // A foto inicial entra no cálculo para o relatório de mudança não depender só do recibo:
-    // se nada mudou e também não há recibo, as regras acima já barram a afirmação.
-    let _ = changed;
+    // Enviar para o remoto é botão dele, então nenhum recibo dela prova isso.
+    if says(reply, PUSH_CLAIMS) && !seen.has(Receipt::Push) {
+        push_issue(&mut issues, "ela disse que enviou para o repositório remoto, mas nenhum envio consta nesta tarefa".into());
+    }
 
     issues
 }
 
+/// Do que um recibo é prova. Um tipo nunca sustenta uma afirmação de outro.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Receipt {
+    Write,
+    Read,
+    /// O app rodou o que ela fez. Compilar também entra aqui, no dia em que houver ferramenta para isso.
+    Test,
+    Commit,
+    Push,
+    Memory,
+    Records,
+    Plugin,
+}
+
+pub fn receipt(tool: &str) -> Option<Receipt> {
+    Some(match tool {
+        t if tools::is_write(t) => Receipt::Write,
+        "read_file" | "read_records" | "search_memory" | "look_workspace" | "list_files" | "plugin_read" | "plugin_list" => Receipt::Read,
+        "app_check" => Receipt::Test,
+        "commit" => Receipt::Commit,
+        "push" => Receipt::Push,
+        "update_memory" | "remember" => Receipt::Memory,
+        "save_records" => Receipt::Records,
+        t if t.starts_with("plugin_") => Receipt::Plugin,
+        _ => return None,
+    })
+}
+
 pub fn nudge(issues: &[String]) -> String {
     format!(
-        "[Conferência do app] Sua resposta afirma algo que o registro e o disco não confirmam: {}. Faça agora o que falta com as ferramentas, sem repetir a afirmação. Se um trabalho já começou, corrija só a fala e não abra outro. Se alguma parte não der para fazer, termine dizendo exatamente o que ficou pendente e por quê. A resposta anterior não será mostrada.",
+        "[Conferência do app] Sua resposta afirma ou entrega algo que o registro e o disco não confirmam: {}. Faça agora o que falta com as ferramentas, sem repetir a afirmação. Se um trabalho já começou, corrija só a fala e não abra outro. Se alguma parte não der para fazer, termine dizendo exatamente o que ficou pendente e por quê. A resposta anterior não será mostrada.",
         issues.join("; ")
     )
 }
@@ -578,7 +814,7 @@ mod tests {
     }
 
     fn claims(root: &Path, request: &str, reply: &str, actions: &[Action], before: &Snapshot) -> Vec<String> {
-        unverified_claims(root, &root.join("plugins"), request, reply, actions, before, false, false)
+        Seen { root, plugins: &root.join("plugins"), request, actions, before, after: snapshot(root), front: false, past_writes: false, resumed: false, last_work: None }.unverified(reply)
     }
 
     fn write(root: &Path, path: &str, content: &str) {

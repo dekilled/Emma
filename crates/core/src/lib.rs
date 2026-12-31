@@ -22,6 +22,7 @@ pub mod provider;
 pub mod scene;
 pub mod secrets;
 pub mod tools;
+pub mod truth;
 pub mod voice;
 
 pub use engine::{Engine, Event, EventSink};

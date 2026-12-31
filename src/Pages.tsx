@@ -1,9 +1,10 @@
-import { AppWindow, ArrowLeft, Cable, Check, ChevronLeft, ChevronRight, Code, EllipsisVertical, Expand, File, FileText, Folder, Image, Images, LayoutGrid, Lightbulb, Lock, MessageCircle, Palette, Pencil, Play, Plus, Puzzle, Search, Settings as Gear, X } from "lucide-react";
+import { AppWindow, ArrowDown, ArrowLeft, ArrowUp, Cable, Check, Code, EllipsisVertical, Expand, File, FileText, Folder, GripVertical, Image, Images, LayoutGrid, Lock, MessageCircle, Palette, Pencil, Play, Plus, Puzzle, Search, Settings as Gear, X } from "lucide-react";
 import { ReactNode, useEffect, useRef, useState } from "react";
-import { Boot, call, LibraryItem, Plugin, Project } from "./api";
+import type { Live } from "./App";
+import { Boot, call, LibraryItem, Plugin, Project, Task } from "./api";
 import { usePlugins } from "./Plugins";
 import { Picture } from "./Files";
-import { Look, Wallpaper } from "./look";
+import { Face, Look, Wallpaper } from "./look";
 
 export type PageName = "central" | "list" | "library" | "settings" | "look" | "plugins";
 
@@ -55,7 +56,7 @@ function useCentralConfig() {
 }
 
 /** Módulo da grade: páginas com snap, nos dois sentidos. Não empurra o Retomar. */
-function AppGrid({ cards, editing, mode, onMove }: { cards: CentralCard[]; editing: boolean; mode: GridMode; onMove: (id: string, by: number) => void }) {
+function AppGrid({ cards, mode }: { cards: CentralCard[]; mode: GridMode }) {
   const pages: CentralCard[][] = [];
   for (let i = 0; i < cards.length; i += PAGE_SIZE) pages.push(cards.slice(i, i + PAGE_SIZE));
   const [page, setPage] = useState(0);
@@ -74,24 +75,13 @@ function AppGrid({ cards, editing, mode, onMove }: { cards: CentralCard[]; editi
     <section className="grid-module" aria-label="Aplicativos e plug-ins">
       <div ref={box} className="app-grid" data-mode={mode} onScroll={onScroll}>
         {pages.map((items, pi) => (
-          <div key={pi} className="grid-page cards" data-editing={editing}>
+          <div key={pi} className="grid-page cards">
             {items.map((c) => (
               <div key={c.id} className="central-card" data-off={!!c.off}>
-                <button className="central-open" aria-disabled={!editing && !!c.off} onClick={() => { if (!editing && !c.off) c.go?.(); }}>
+                <button className="central-open" aria-disabled={!!c.off} onClick={() => { if (!c.off) c.go?.(); }}>
                   {c.icon}
                   <span className="grow"><b>{c.name}</b>{c.small && <small>{c.small}</small>}</span>
                 </button>
-                {editing && (
-                  <span className="central-tools">
-                    <button className="icon" aria-label={`Mover ${c.name} para trás`} onClick={() => onMove(c.id, -1)}><ChevronLeft /></button>
-                    {!c.locked && (
-                      <button className="icon" aria-pressed={!c.off} aria-label={`${c.off ? "Acender" : "Apagar"} ${c.name}`} title={c.off ? "Acender" : "Apagar"} onClick={() => c.toggle?.(!!c.off)}>
-                        <Lightbulb />
-                      </button>
-                    )}
-                    <button className="icon" aria-label={`Mover ${c.name} para frente`} onClick={() => onMove(c.id, 1)}><ChevronRight /></button>
-                  </span>
-                )}
               </div>
             ))}
           </div>
@@ -102,6 +92,58 @@ function AppGrid({ cards, editing, mode, onMove }: { cards: CentralCard[]; editi
           {pages.map((_, i) => <button key={i} role="tab" aria-selected={i === page} aria-label={`Página ${i + 1} de ${pages.length}`} onClick={() => goPage(i)} />)}
         </div>
       )}
+    </section>
+  );
+}
+
+/** Edição da Central: uma lista em que cada cartão se arrasta pela alça e se liga ou desliga na chave. */
+function CardEditor({ cards, mode, onMode, onOrder }: { cards: CentralCard[]; mode: GridMode; onMode: (m: GridMode) => void; onOrder: (ids: string[]) => void }) {
+  const [held, setHeld] = useState<string>();
+  const list = useRef<HTMLUListElement>(null);
+  const ids = useRef<string[]>([]);
+  ids.current = cards.map((c) => c.id);
+  const place = (id: string, to: number) => {
+    const next = ids.current.filter((x) => x !== id);
+    next.splice(Math.max(0, Math.min(next.length, to)), 0, id);
+    if (next.join() !== ids.current.join()) { ids.current = next; onOrder(next); }
+  };
+  useEffect(() => {
+    if (!held) return;
+    const move = (e: PointerEvent) => {
+      const el = list.current; if (!el) return;
+      const area = el.getBoundingClientRect();
+      if (e.clientY > area.bottom - 44) el.scrollTop += 10;
+      else if (e.clientY < area.top + 44) el.scrollTop -= 10;
+      const rows = [...el.children].map((r) => r.getBoundingClientRect());
+      const to = rows.findIndex((r) => e.clientY < r.bottom);
+      place(held, to < 0 ? rows.length - 1 : to);
+    };
+    const drop = () => setHeld(undefined);
+    addEventListener("pointermove", move);
+    addEventListener("pointerup", drop);
+    addEventListener("pointercancel", drop);
+    return () => { removeEventListener("pointermove", move); removeEventListener("pointerup", drop); removeEventListener("pointercancel", drop); };
+  }, [held]);
+  return (
+    <section className="card-editor" aria-label="Editar a Central">
+      <p className="dim">Arraste pela alça para mudar a ordem. O que você desligar some da Central e volta por aqui.</p>
+      <ul ref={list} className="plain">
+        {cards.map((c, i) => (
+          <li key={c.id} data-off={!!c.off} data-held={held === c.id}>
+            <span className="grip" title="Arrastar" onPointerDown={(e) => { e.preventDefault(); if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId); setHeld(c.id); }}><GripVertical /></span>
+            {c.icon}
+            <b className="grow">{c.name}</b>
+            <button className="icon" aria-label={`Subir ${c.name}`} disabled={i === 0} onClick={() => place(c.id, i - 1)}><ArrowUp /></button>
+            <button className="icon" aria-label={`Descer ${c.name}`} disabled={i === cards.length - 1} onClick={() => place(c.id, i + 1)}><ArrowDown /></button>
+            {c.locked ? <span className="toggle-space"><Lock aria-label="Fica sempre na Central" /></span>
+              : <button className="toggle" role="switch" aria-checked={!c.off} aria-label={c.name} title={c.off ? "Ligar" : "Desligar"} onClick={() => c.toggle?.(!!c.off)}><i /></button>}
+          </li>
+        ))}
+      </ul>
+      <div className="chips" role="radiogroup" aria-label="Deslize da grade">
+        <button role="radio" aria-checked={mode === "horizontal"} onClick={() => onMode("horizontal")}>Deslizar pro lado</button>
+        <button role="radio" aria-checked={mode === "vertical"} onClick={() => onMode("vertical")}>Deslizar pra cima</button>
+      </div>
     </section>
   );
 }
@@ -207,8 +249,8 @@ function ResumeModule({ items, filter, setFilter, onOpen }: {
 }
 
 /** A Central modular: banner, grade paginada e Retomar, cada um no seu módulo. */
-export function Central({ look, boot, working, onGo, onOpenPlugin, onResume, onError, nav }: {
-  look: Look; boot: Boot; working: Set<string>;
+export function Central({ look, boot, working, works, live, onPhoto, onGo, onOpenPlugin, onResume, onError, nav }: {
+  look: Look; boot: Boot; working: Set<string>; works: Task[]; live: Live; onPhoto: () => void;
   onGo: (to: "chat" | "code" | PageName) => void; onOpenPlugin: (p: Plugin) => void;
   onResume: (p: Project) => void; onError: (e: unknown) => void; nav: ReactNode;
 }) {
@@ -238,13 +280,15 @@ export function Central({ look, boot, working, onGo, onOpenPlugin, onResume, onE
   ];
   const rank = (id: string) => { const i = cfg.order.indexOf(id); return i < 0 ? cfg.order.length + cards.findIndex((c) => c.id === id) : i; };
   const shown = [...cards].sort((a, b) => rank(a.id) - rank(b.id));
-  const move = (id: string, by: number) => {
-    const ids = shown.map((c) => c.id);
-    const i = ids.indexOf(id), j = i + by;
-    if (j < 0 || j >= ids.length) return;
-    [ids[i], ids[j]] = [ids[j], ids[i]];
-    cfg.saveOrder(ids);
-  };
+  const busy = works.length;
+  const doing = busy === 1 ? live[works[0].id]?.activity ?? "Trabalhando" : `Cuidando de ${busy} coisas agora`;
+  const model = boot.models.find((m) => m.id === boot.emma.model_id)?.name.replace(/^claude-/, "");
+  const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const facts = [
+    model ?? "sem modelo escolhido",
+    count(boot.projects.filter((p) => p.kind !== "chat").length, "projeto", "projetos"),
+    `US$ ${boot.month_usd.toFixed(2).replace(".", ",")} no mês`,
+  ];
   const items: ResumeItem[] = boot.projects.map((project) => {
     const mine = (library ?? []).filter((i) => i.project_id === project.id);
     return {
@@ -260,24 +304,28 @@ export function Central({ look, boot, working, onGo, onOpenPlugin, onResume, onE
       <div className="central-shell">
         <div className="banner">
           <Wallpaper look={look} kind={look.wall === "liso" ? "montanhas" : look.wall} />
-          <h1>Central</h1>
+          <div className="profile">
+            <button className="face-button" aria-label="Foto da Emma" title="Mudar a foto" onClick={onPhoto}><Face look={look} big acting={!!busy} /></button>
+            <div className="grow">
+              <h1>Emma</h1>
+              <p role="status">{busy ? doing : "Livre, pode chamar"}</p>
+              <small>{facts.join(" · ")}</small>
+            </div>
+          </div>
           <button className="icon banner-edit" aria-label={editing ? "Terminar de editar a Central" : "Editar a Central: reordenar, acender e apagar"}
             aria-pressed={editing} title={editing ? "Pronto" : "Editar"} onClick={() => setEditing(!editing)}>
             {editing ? <Check /> : <Pencil />}
           </button>
         </div>
         <div className="central-modules">
-          {editing && (
-            <div className="central-editbar">
-              <p className="dim central-hint">Setas reordenam, lâmpada acende e apaga. Plug-ins fica sempre aceso.</p>
-              <div className="chips" role="radiogroup" aria-label="Deslize da grade">
-                <button role="radio" aria-checked={cfg.mode === "horizontal"} onClick={() => cfg.setMode("horizontal")}>Deslizar pro lado</button>
-                <button role="radio" aria-checked={cfg.mode === "vertical"} onClick={() => cfg.setMode("vertical")}>Deslizar pra cima</button>
-              </div>
-            </div>
+          {editing ? (
+            <CardEditor cards={shown} mode={cfg.mode} onMode={cfg.setMode} onOrder={cfg.saveOrder} />
+          ) : (
+            <>
+              <AppGrid cards={shown.filter((c) => !c.off || c.locked)} mode={cfg.mode} />
+              <ResumeModule items={items} filter={cfg.resumeFilter} setFilter={cfg.setResumeFilter} onOpen={onResume} />
+            </>
           )}
-          <AppGrid cards={shown} editing={editing} mode={cfg.mode} onMove={move} />
-          <ResumeModule items={items} filter={cfg.resumeFilter} setFilter={cfg.setResumeFilter} onOpen={onResume} />
         </div>
       </div>
       <footer className="page-nav">{nav}</footer>

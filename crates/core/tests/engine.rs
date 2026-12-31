@@ -1,242 +1,13 @@
 //! Testes de ponta a ponta do núcleo, com um provedor simulado falando o protocolo real por HTTP.
 
-use lumna_core::{api::dispatch, Engine, Event, EventSink, MemorySecrets};
+#[path = "comum/mod.rs"]
+mod comum;
+use comum::*;
+use lumna_core::{api::dispatch, Event};
 use serde_json::{json, Value};
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-type Bodies = Arc<Mutex<Vec<Value>>>;
-
-enum R {
-    Sse(Vec<Value>),
-    Status(u16, Value),
-    /// Manda o começo e fica em silêncio.
-    Hang(Vec<Value>),
-    /// Manda o começo e derruba a conexão.
-    Drop(Vec<Value>),
-}
-
-async fn server(script: impl Fn(usize, &Value) -> R + Send + Sync + 'static) -> (String, Bodies) {
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", l.local_addr().unwrap());
-    let bodies: Bodies = Default::default();
-    let (b, script) = (bodies.clone(), Arc::new(script));
-    tokio::spawn(async move {
-        loop {
-            let (mut s, _) = l.accept().await.unwrap();
-            let (b, script) = (b.clone(), script.clone());
-            tokio::spawn(async move {
-                let mut buf = vec![];
-                let mut tmp = [0u8; 65536];
-                let body: Value = loop {
-                    let n = s.read(&mut tmp).await.unwrap();
-                    if n == 0 {
-                        return;
-                    }
-                    buf.extend_from_slice(&tmp[..n]);
-                    let Some(h) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
-                    let head = String::from_utf8_lossy(&buf[..h]).to_lowercase();
-                    let len: usize = head.split("content-length: ").nth(1).unwrap().lines().next().unwrap().trim().parse().unwrap();
-                    if buf.len() >= h + 4 + len {
-                        break serde_json::from_slice(&buf[h + 4..h + 4 + len]).unwrap();
-                    }
-                };
-                let n = {
-                    let mut b = b.lock().unwrap();
-                    b.push(body.clone());
-                    b.len() - 1
-                };
-                let sse = |evs: &[Value]| -> String {
-                    evs.iter()
-                        .map(|e| match e.get("type") {
-                            Some(t) => format!("event: {}\ndata: {e}\n\n", t.as_str().unwrap()),
-                            None => format!("data: {e}\n\n"),
-                        })
-                        .collect()
-                };
-                let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\ntransfer-encoding: chunked\r\n\r\n";
-                match script(n, &body) {
-                    R::Status(c, v) => {
-                        let v = v.to_string();
-                        let r = format!("HTTP/1.1 {c} X\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{v}", v.len());
-                        s.write_all(r.as_bytes()).await.unwrap();
-                    }
-                    R::Sse(e) => {
-                        let mut t = sse(&e);
-                        if body["max_tokens"].is_null() || body["stream_options"].is_object() {
-                            t.push_str("data: [DONE]\n\n");
-                        }
-                        s.write_all(head.as_bytes()).await.unwrap();
-                        // Pedaços de 7 bytes: parte linhas e acentos no meio, como a rede faz.
-                        for c in t.as_bytes().chunks(7) {
-                            s.write_all(format!("{:x}\r\n", c.len()).as_bytes()).await.unwrap();
-                            s.write_all(c).await.unwrap();
-                            s.write_all(b"\r\n").await.unwrap();
-                        }
-                        s.write_all(b"0\r\n\r\n").await.unwrap();
-                    }
-                    R::Hang(e) | R::Drop(e) if e.is_empty() => {
-                        tokio::time::sleep(Duration::from_secs(60)).await;
-                    }
-                    r @ (R::Hang(_) | R::Drop(_)) => {
-                        let (e, hang) = match r {
-                            R::Hang(e) => (e, true),
-                            R::Drop(e) => (e, false),
-                            _ => unreachable!(),
-                        };
-                        let t = sse(&e);
-                        s.write_all(format!("{head}{:x}\r\n{t}\r\n", t.len()).as_bytes()).await.unwrap();
-                        s.flush().await.unwrap();
-                        tokio::time::sleep(Duration::from_millis(if hang { 60_000 } else { 100 })).await;
-                    }
-                }
-            });
-        }
-    });
-    (url, bodies)
-}
-
-fn is_front(body: &Value) -> bool {
-    body["tools"].to_string().contains("start_work")
-}
-fn begin(title: &str) -> R {
-    claude("", &[("start_work", json!({"say": "Bora! Já comecei aqui.", "title": title, "brief": "O que ele pediu."}))])
-}
-/// A conversa só abre o trabalho; o roteiro e os pedidos guardados são do trabalho.
-async fn worker(script: impl Fn(usize, &Value) -> R + Send + Sync + 'static) -> (String, Bodies) {
-    let seen: Bodies = Default::default();
-    let kept = seen.clone();
-    let (url, _) = server(move |_, body| {
-        if is_front(body) {
-            return begin("Fazer o pedido");
-        }
-        let n = {
-            let mut b = kept.lock().unwrap();
-            b.push(body.clone());
-            b.len() - 1
-        };
-        script(n, body)
-    })
-    .await;
-    (url, seen)
-}
-
-fn claude_start() -> Value {
-    json!({"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-6","content":[],
-        "stop_reason":null,"stop_sequence":null,"stop_details":null,"container":null,
-        "usage":{"input_tokens":100,"output_tokens":1,"cache_creation_input_tokens":200,"cache_read_input_tokens":300,
-                 "cache_creation":null,"inference_geo":null,"output_tokens_details":null,"server_tool_use":null,"service_tier":"standard","speed":null}}})
-}
-/// Monta uma resposta no formato da Anthropic: texto e/ou ferramentas.
-fn claude(text: &str, tools: &[(&str, Value)]) -> R {
-    let mut e = vec![claude_start()];
-    let mut i = 0;
-    e.push(json!({"type":"content_block_start","index":i,"content_block":{"type":"thinking","thinking":"","signature":""}}));
-    e.push(json!({"type":"content_block_delta","index":i,"delta":{"type":"signature_delta","signature":"assinatura=="}}));
-    e.push(json!({"type":"content_block_stop","index":i}));
-    if !text.is_empty() {
-        i += 1;
-        e.push(json!({"type":"content_block_start","index":i,"content_block":{"type":"text","text":"","citations":null}}));
-        e.push(json!({"type":"content_block_delta","index":i,"delta":{"type":"text_delta","text":text}}));
-        e.push(json!({"type":"content_block_stop","index":i}));
-    }
-    for (n, input) in tools {
-        i += 1;
-        e.push(json!({"type":"content_block_start","index":i,"content_block":{"type":"tool_use","id":format!("toolu_{i}"),"name":n,"input":{},"caller":{"type":"direct"}}}));
-        for part in input.to_string().chars().collect::<Vec<_>>().chunks(20) {
-            e.push(json!({"type":"content_block_delta","index":i,"delta":{"type":"input_json_delta","partial_json":part.iter().collect::<String>()}}));
-        }
-        e.push(json!({"type":"content_block_stop","index":i}));
-    }
-    let stop = if tools.is_empty() { "end_turn" } else { "tool_use" };
-    e.push(json!({"type":"message_delta","delta":{"stop_reason":stop,"stop_sequence":null,"stop_details":null,"container":null},
-        "usage":{"input_tokens":100,"output_tokens":50,"cache_creation_input_tokens":200,"cache_read_input_tokens":300,"output_tokens_details":null,"server_tool_use":null}}));
-    e.push(json!({"type":"message_stop"}));
-    R::Sse(e)
-}
-
-#[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<Event>>>);
-impl EventSink for Log {
-    fn emit(&self, e: Event) {
-        self.0.lock().unwrap().push(e);
-    }
-}
-
-struct App {
-    e: Arc<Engine>,
-    log: Log,
-}
-
-fn open(dir: &Path) -> App {
-    open_db(dir, "lumna.db")
-}
-
-/// Outro banco sobre a mesma pasta de projetos: é o que sobra depois de reinstalar o app.
-fn open_db(dir: &Path, db: &str) -> App {
-    let log = Log::default();
-    let e = Engine::new(
-        &dir.join(db),
-        dir.join("projetos"),
-        Box::new(MemorySecrets::default()),
-        Box::new(log.clone()),
-        tokio::runtime::Handle::current(),
-    )
-    .unwrap();
-    App { e, log }
-}
-
-impl App {
-    fn call(&self, cmd: &str, a: Value) -> Value {
-        dispatch(&self.e, cmd, &a).unwrap_or_else(|x| panic!("{cmd}: {x}"))
-    }
-    fn setup(&self, url: &str) {
-        let p = self.call("boot", json!({}))["providers"][0].clone();
-        self.call("provider_save", json!({"provider": {"id": p["id"], "name": "Teste", "kind": "anthropic", "base_url": url}, "key": "sk-teste"}));
-    }
-    fn setup_openai(&self, url: &str) {
-        let p = self.call("provider_save", json!({"provider": {"id": "", "name": "Compat", "kind": "openai", "base_url": url}, "key": "k"}));
-        let m = self.call("model_save", json!({"model": {"id": "", "provider_id": p["id"], "name": "modelo-x", "price_in": 1.0, "price_out": 2.0,
-            "price_cache_read": 0.5, "price_cache_write": 1.0, "max_output": 8000, "reasoning": false}}));
-        for mut pr in self.call("boot", json!({}))["profiles"].as_array().unwrap().clone() {
-            pr["model_id"] = m["id"].clone();
-            self.call("profile_save", json!({"profile": pr}));
-        }
-    }
-    fn conversation(&self, project: &Value) -> String {
-        self.call("conversation_create", json!({"project_id": project["id"]}))["id"].as_str().unwrap().into()
-    }
-    fn profile(&self, key: &str) -> Value {
-        self.call("boot", json!({}))["profiles"].as_array().unwrap().iter().find(|p| p["key"] == key).unwrap()["id"].clone()
-    }
-    fn send(&self, conv: &str, text: &str) -> String {
-        self.call("send", json!({"conversation_id": conv, "text": text, "profile_id": self.profile("chat")}))["id"].as_str().unwrap().into()
-    }
-    async fn wait(&self, conv: &str, task: &str) -> Value {
-        for _ in 0..1200 {
-            let c = self.call("conversation_open", json!({"id": conv}));
-            let t = c["tasks"].as_array().unwrap().iter().find(|t| t["id"] == task).unwrap().clone();
-            if t["status"] != "running" {
-                return t;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        panic!("a tarefa não terminou");
-    }
-    /// Manda a mensagem, espera a conversa responder e devolve o trabalho que ela abriu.
-    async fn send_work(&self, conv: &str, text: &str) -> String {
-        let front = self.send(conv, text);
-        assert_eq!(self.wait(conv, &front).await["status"], "done");
-        let c = self.call("conversation_open", json!({"id": conv}));
-        let w = c["tasks"].as_array().unwrap().iter().find(|t| t["parent_id"] == front.as_str()).expect("nenhum trabalho começou").clone();
-        w["id"].as_str().unwrap().into()
-    }
-    fn reply(&self, task: &str) -> String {
-        self.e.db.reply(task).unwrap().text
-    }
-}
 
 fn last_user(body: &Value) -> String {
     body["messages"].as_array().unwrap().last().unwrap().to_string()
@@ -943,7 +714,7 @@ async fn banco_da_primeira_versao_abre() {
     let c = rusqlite::Connection::open(dir.path().join("lumna.db")).unwrap();
     let pid: String = c.query_row("SELECT id FROM projects", [], |r| r.get(0)).unwrap();
     c.execute_batch(&format!(
-        "ALTER TABLE records DROP COLUMN story; ALTER TABLE projects DROP COLUMN kind; ALTER TABLE projects DROP COLUMN closed; ALTER TABLE tasks DROP COLUMN area; PRAGMA user_version=1;
+        "ALTER TABLE records DROP COLUMN story; ALTER TABLE projects DROP COLUMN kind; ALTER TABLE projects DROP COLUMN closed; ALTER TABLE tasks DROP COLUMN area; ALTER TABLE tasks DROP COLUMN tools; PRAGMA user_version=1;
          INSERT INTO records(id,project_id,kind,name,content) VALUES('r1','{pid}','lugar','Farol','Torre.');"
     )).unwrap();
     drop(c);
@@ -958,7 +729,7 @@ async fn limite_antigo_de_fabrica_vira_dois_dolares() {
         let dir = tempfile::tempdir().unwrap();
         drop(open(dir.path()));
         let c = rusqlite::Connection::open(dir.path().join("lumna.db")).unwrap();
-        c.execute_batch("ALTER TABLE projects DROP COLUMN kind; ALTER TABLE projects DROP COLUMN closed; ALTER TABLE tasks DROP COLUMN area;").unwrap();
+        c.execute_batch("ALTER TABLE projects DROP COLUMN kind; ALTER TABLE projects DROP COLUMN closed; ALTER TABLE tasks DROP COLUMN area; ALTER TABLE tasks DROP COLUMN tools;").unwrap();
         c.pragma_update(None, "user_version", version).unwrap();
         if let Some(v) = saved {
             c.execute("INSERT INTO meta VALUES('task_limit_usd',?1)", [v]).unwrap();
@@ -1124,7 +895,7 @@ async fn code_faz_um_pedido_de_cada_vez() {
         if ask.contains("Primeiro") {
             return R::Hang(vec![claude_start()]);
         }
-        claude(if ask.contains("em azul") { "Fiz o segundo em azul." } else { "Sem o recado." }, &[])
+        claude(if ask.contains("em azul") { "Não consegui fazer o segundo em azul." } else { "Não consegui, e sem o recado." }, &[])
     })
     .await;
     let dir = tempfile::tempdir().unwrap();
@@ -1159,7 +930,7 @@ async fn code_faz_um_pedido_de_cada_vez() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert_eq!(work(&b)["status"], "done");
-    assert_eq!(app.reply(work(&b)["id"].as_str().unwrap()), "Fiz o segundo em azul.");
+    assert_eq!(app.reply(work(&b)["id"].as_str().unwrap()), "Não consegui fazer o segundo em azul.");
 }
 
 /// Uma pasta solta aparece na lista, mas só vira projeto quando a pessoa vincula.
@@ -1550,11 +1321,138 @@ async fn banco_antigo_junta_as_tres_personalidades() {
         dir.path().join("lumna.db")
     };
     let c = rusqlite::Connection::open(&path).unwrap();
-    c.execute_batch("DELETE FROM meta WHERE key IN ('personality','base_model_id','base_effort'); PRAGMA user_version=4;").unwrap();
+    c.execute_batch("DELETE FROM meta WHERE key IN ('personality','base_model_id','base_effort'); ALTER TABLE tasks DROP COLUMN tools; PRAGMA user_version=4;").unwrap();
     drop(c);
     let app = open(dir.path());
     let b = app.call("boot", json!({}));
     assert_eq!(b["emma"]["personality"], "Você é a minha Emma, dengosa e esperta.");
     assert_eq!(b["profiles"].as_array().unwrap().iter().map(|p| p["persona"].as_str().unwrap()).collect::<Vec<_>>(), ["Aqui conversa.", "Aqui escreve.", "Aqui programa."]);
     assert!(b["emma"]["model_id"] != "" && b["profiles"][0]["model_id"].is_null());
+}
+
+fn plugin(id: &str, perms: Value, tools: Value) -> Value {
+    json!({"id": id, "name": "Água", "permissions": perms, "tools": tools})
+}
+
+/// Gravar não basta: o app abre a tela, e o defeito volta para ela corrigir antes de dizer que está pronto.
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_com_defeito_volta_para_correcao() {
+    let (url, bodies) = server(|n, _| match n {
+        0 => claude("", &[("plugin_create", json!({"manifest": plugin("agua", json!(["storage"]), json!([])), "html": "<main class='screen'>v1</main>"}))]),
+        1 => claude("Criei seu plug-in de água, está pronto!", &[]),
+        2 => claude("", &[("plugin_update", json!({"id": "agua", "html": "<main class='screen'>v2</main>"}))]),
+        _ => claude("Criei seu plug-in de água e testei os botões.", &[]),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup(&url);
+    app.call("plugin_checker", json!({"on": true}));
+    let made = app.call("chat_create", json!({"title": "x"}));
+    let conv = made["conversation"]["id"].as_str().unwrap().to_string();
+    // Faz o papel da tela: a primeira versão dá erro, a segunda passa.
+    let (e, log) = (app.e.clone(), app.log.clone());
+    tokio::spawn(async move {
+        let mut done = 0;
+        while done < 2 {
+            let asked: Vec<String> = log.0.lock().unwrap().iter().filter_map(|x| match x { Event::PluginCheck { token, .. } => Some(token.clone()), _ => None }).collect();
+            if let Some(t) = asked.get(done) {
+                let problems = if done == 0 { json!(["somar is not defined"]) } else { json!([]) };
+                dispatch(&e, "plugin_checked", &json!({"token": t, "report": {"problems": problems, "dead": [], "buttons": 2}})).unwrap();
+                done += 1;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    let t = app.send(&conv, "cria um plug-in de água");
+    let end = app.wait(&conv, &t).await;
+    assert_eq!((end["status"].as_str(), end["warning"].as_str()), (Some("done"), None), "{end}");
+    let b = bodies.lock().unwrap();
+    assert!(b[1]["messages"].to_string().contains("somar is not defined"), "o recibo conta o defeito");
+    assert!(b[2]["messages"].to_string().contains("deu erro quando o app abriu"), "não aceita dizer pronto com defeito");
+    assert_eq!(b.len(), 4, "testou de verdade, então pode dizer que testou");
+    assert_eq!(app.reply(&t), "Criei seu plug-in de água e testei os botões.");
+}
+
+/// Um plug-in instalado com ferramenta mal descrita ia em todo pedido e a API recusava a conversa inteira.
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_quebrado_nao_derruba_a_conversa() {
+    let (url, bodies) = server(|n, _| match n {
+        0 => claude("", &[("plugin_feed_buscar", json!({}))]),
+        _ => claude("Não consegui buscar agora.", &[]),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup(&url);
+    let install = |id: &str, m: Value| {
+        let d = dir.path().join("plugins").join(id);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("manifest.json"), m.to_string()).unwrap();
+        std::fs::write(d.join("index.html"), "<p>oi</p>").unwrap();
+        std::fs::write(d.join("state.json"), r#"{"enabled": true}"#).unwrap();
+    };
+    let tool = |name: &str, schema: Value, action: Value| json!([{"name": name, "description": "d", "input_schema": schema, "action": action}]);
+    install("ruim", plugin("ruim", json!(["storage"]), tool("ler", json!({"type": "string"}), json!({"kind": "storage_get", "key": "a"}))));
+    // Endereço que não existe: a busca falha, mas a tarefa segue.
+    install("feed", plugin("feed", json!(["http"]), tool("buscar", Value::Null, json!({"kind": "http_get", "url": "https://nao-existe.invalid/feed"}))));
+    let made = app.call("chat_create", json!({"title": "x"}));
+    let conv = made["conversation"]["id"].as_str().unwrap().to_string();
+    let t = app.send(&conv, "o que tem no feed?");
+    assert_eq!(app.wait(&conv, &t).await["status"], "done");
+    let b = bodies.lock().unwrap();
+    let names = b[0]["tools"].to_string();
+    assert!(names.contains("plugin_feed_buscar"), "{names}");
+    assert!(!names.contains("plugin_ruim_ler"));
+    assert!(b[1]["messages"].to_string().contains("Não consegui buscar"));
+    app.call("plugin_set_enabled", json!({"id": "ruim", "enabled": false}));
+}
+
+/// A personalidade dele vem primeiro, com nome, diz que vale mais do que as regras do app e é lembrada no fim.
+#[tokio::test(flavor = "multi_thread")]
+async fn personalidade_manda_no_jeito_de_falar() {
+    let (url, bodies) = server(|_, _| claude("Oi, meu bem.", &[])).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup(&url);
+    let emma = app.call("boot", json!({}))["emma"].clone();
+    app.call("emma_save", json!({"personality": "Dengosa e debochada.", "model_id": emma["model_id"], "effort": emma["effort"]}));
+    let made = app.call("chat_create", json!({"title": "x"}));
+    let conv = made["conversation"]["id"].as_str().unwrap().to_string();
+    let t = app.send(&conv, "oi");
+    app.wait(&conv, &t).await;
+    let s = &bodies.lock().unwrap()[0]["system"];
+    let s = s.as_str().or(s[0]["text"].as_str()).unwrap().to_string();
+    assert!(s.starts_with("# Quem você é\n\nDengosa e debochada."), "{s}");
+    assert!(s.find("siga o que ele escreveu").unwrap() < s.find("# Como você trabalha").unwrap());
+    assert!(s.rfind("# Antes de cada resposta").unwrap() > s.rfind("# Esta é a conversa").unwrap());
+}
+
+/// A tela de um plug-in conversa com ela de verdade, sempre na mesma conversa, e só com a permissão declarada.
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_conversa_com_a_emma() {
+    let (url, bodies) = server(|n, _| claude(if n == 0 { "Oi, meu bem." } else { "Lembro sim." }, &[])).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup(&url);
+    let html = "<main class='screen'>x</main>";
+    app.call("plugin_create", json!({"manifest": plugin("voz", json!(["voice", "emma"]), json!([])), "html": html}));
+    app.call("plugin_create", json!({"manifest": plugin("mudo", json!(["storage"]), json!([])), "html": html}));
+    assert!(dispatch(&app.e, "plugin_ask", &json!({"id": "mudo", "text": "oi"})).unwrap_err().0.contains("emma"));
+    assert!(dispatch(&app.e, "plugin_voice", &json!({"id": "mudo"})).is_err());
+    assert_eq!(app.call("plugin_voice", json!({"id": "voz"})), json!({"hear": false, "speak": false}));
+    let mut convs = vec![];
+    for (text, reply) in [("oi", "Oi, meu bem."), ("lembra de mim?", "Lembro sim.")] {
+        let t = app.call("plugin_ask", json!({"id": "voz", "text": text, "spoken": true, "about": "Papo de bar"}));
+        let conv = t["conversation_id"].as_str().unwrap().to_string();
+        app.wait(&conv, t["id"].as_str().unwrap()).await;
+        assert_eq!(app.reply(t["id"].as_str().unwrap()), reply);
+        convs.push(conv);
+    }
+    assert_eq!(convs[0], convs[1]);
+    let b = bodies.lock().unwrap();
+    let system = b[0]["system"].to_string();
+    assert!(system.contains("É uma conversa falada") && system.contains("Papo de bar") && system.contains("Um chat de voz ao vivo é um plug-in"), "{system}");
+    assert!(b[0]["messages"].to_string().contains("Voz: desligada") && b[0]["messages"].to_string().contains("Água (voz)"));
+    assert!(b[1]["messages"].to_string().contains("Oi, meu bem."), "a conversa continua");
 }

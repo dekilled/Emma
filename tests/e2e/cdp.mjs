@@ -3,6 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { _android, chromium } from "playwright-core";
+import { aoVivo } from "./ao-vivo.mjs";
 
 const [step, endpoint, model] = process.argv.slice(2);
 const shots = process.env.SHOTS ?? "telas";
@@ -66,6 +67,27 @@ try {
     await shot("config");
     await page.getByLabel("Central", { exact: true }).click();
     await shot("central");
+    // A tela de um plug-in roda de verdade: a ponte responde e o formulário envia.
+    await page.locator(".central-open", { hasText: "Lembretes" }).click();
+    const plugin = page.frameLocator(".plugin-frame");
+    await plugin.locator("form input").first().fill("Regar as plantas");
+    await plugin.locator("form input").nth(1).fill("2030-01-15T10:30");
+    await plugin.locator("form button.primary").click();
+    await plugin.getByText("Regar as plantas").first().waitFor();
+    await shot("plugin");
+    // Importar pelo Git numa conexão segura de verdade: no Android isto já derrubou o app inteiro.
+    const files = await page.evaluate(async () => {
+      const call = (cmd, args) => window.__TAURI_INTERNALS__.invoke("lumna", { cmd, args });
+      const p = await call("git_clone", { url: "https://github.com/octocat/Hello-World", kind: "projeto" });
+      const n = (await call("project_open", { id: p.id })).files.length;
+      await call("project_delete", { id: p.id });
+      return n;
+    });
+    if (!files) throw new Error("o repositório veio vazio");
+    console.log("importar do git: ok");
+    at = "chat de voz ao vivo";
+    await aoVivo(page, model);
+    await page.getByLabel("Central", { exact: true }).click();
     await page.getByRole("button", { name: "Projetos", exact: true }).click();
     await page.getByRole("button", { name: "Novo projeto" }).click();
     await page.getByLabel("Nome", { exact: true }).fill("O Farol");
