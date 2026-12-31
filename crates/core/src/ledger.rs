@@ -233,6 +233,12 @@ fn plugin_claims(reply: &str) -> Vec<PluginClaim> {
     out
 }
 
+/// A resposta conta que algo ainda não funciona?
+fn admits_failure(reply: &str) -> bool {
+    let low = reply.to_lowercase();
+    ["erro", "não funciona", "não está funcionando", "não funcionou", "falh", "problema", "pendente", "defeito", "não consegui"].iter().any(|w| low.contains(w))
+}
+
 /// Recibo de plug-in conferido no disco, na pasta de dados do app.
 fn plugin_receipt_ok(plugins_root: &Path, action: &Action) -> bool {
     let id = action.target.trim();
@@ -420,10 +426,21 @@ pub fn unverified_claims(
         matches!(a.tool.as_str(), "plugin_create" | "plugin_update" | "plugin_import")
     });
 
+    let mut issues = Vec::new();
+    // Gravado não é o mesmo que funcionando: o app abriu a tela e guardou o que viu.
+    let mut tested = false;
+    for id in plugin_ok.iter().filter(|a| matches!(a.tool.as_str(), "plugin_create" | "plugin_update")).map(|a| a.target.trim()).collect::<BTreeSet<_>>() {
+        let Some(c) = plugins::last_check(plugins_root, id) else { continue };
+        if c.problems.is_empty() {
+            tested = true;
+        } else if !admits_failure(reply) {
+            push_issue(&mut issues, format!("o plug-in {id} foi gravado, mas a tela dele deu erro quando o app abriu: {}", c.problems.join("; ")));
+        }
+    }
+
     let expected = expected_files(request);
     let file_claim = claims_file_write(reply);
     let completion_claim = says(reply, COMPLETION_CLAIMS);
-    let mut issues = Vec::new();
 
     for claim in plugin_claims(reply) {
         let sustained = match claim {
@@ -532,7 +549,7 @@ pub fn unverified_claims(
     }
 
     // O núcleo não tem ferramenta de terminal/teste para a Emma. Sem recibo, não há teste feito.
-    if says(reply, TEST_CLAIMS) {
+    if says(reply, TEST_CLAIMS) && !tested {
         push_issue(
             &mut issues,
             "ela afirmou ter testado ou compilado, mas o app não executou teste nem compilação nesta tarefa".into(),

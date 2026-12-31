@@ -4,7 +4,7 @@ import { ImagePlus } from "lucide-react";
 import { useState } from "react";
 import { isAndroid } from "./api";
 
-export type Look = { theme: "dark" | "light" | "auto"; accent: string; wall: string; image?: string; font: string; size: number; control: string; buttons: "fundo" | "transparente" | "cor"; buttonColor: string };
+export type Look = { theme: "dark" | "light" | "auto"; accent: string; wall: string; image?: string; font: string; size: number; control: string; buttons: "fundo" | "transparente" | "cor"; buttonColor: string; /** Foto da Emma, só neste aparelho. */ photo?: string };
 
 export const ACCENTS = [["Índigo", "#8b8cfb"], ["Violeta", "#b682f8"], ["Rosa", "#f07fb4"], ["Azul", "#62acf7"], ["Menta", "#62d6b0"], ["Lima", "#b3dc62"], ["Amarelo", "#efcc5c"]];
 export const WALLS = [["montanhas", "Montanhas"], ["mar", "Mar à noite"], ["dunas", "Dunas"], ["liso", "Liso"]];
@@ -109,6 +109,20 @@ export function Wallpaper({ look, kind = look.wall }: { look: Look; kind?: strin
   );
 }
 
+/** A bolha de perfil da Emma. Sem foto escolhida, é a lua do app. */
+export function Face({ look, big, acting }: { look: Look; big?: boolean; acting?: boolean }) {
+  return <span className="face" data-big={!!big} data-acting={!!acting} aria-hidden>{look.photo ? <img src={look.photo} alt="" /> : <span className="moon" />}</span>;
+}
+
+/** Quadrado do meio, um pouco para cima: é onde costuma ficar o rosto. */
+async function portrait(bytes: Uint8Array): Promise<string> {
+  const img = await createImageBitmap(new Blob([bytes as BlobPart]));
+  const side = Math.min(img.width, img.height), c = document.createElement("canvas");
+  c.width = c.height = Math.min(384, side);
+  c.getContext("2d")!.drawImage(img, (img.width - side) / 2, (img.height - side) * 0.2, side, side, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", 0.86);
+}
+
 async function shrink(bytes: Uint8Array): Promise<string> {
   const img = await createImageBitmap(new Blob([bytes as BlobPart]));
   const k = Math.min(1, 1600 / Math.max(img.width, img.height));
@@ -132,14 +146,16 @@ export function LookPage({ look, onChange }: { look: Look; onChange: (l: Look) =
     applyLook(next);
     onChange(next);
   };
-  async function image() {
+  async function pickImage(use: (bytes: Uint8Array) => Promise<Partial<Look>>) {
     try {
       const f = await open(isAndroid ? {} : { filters: [{ name: "Imagens", extensions: ["png", "jpg", "jpeg", "webp"] }] });
-      if (f) set({ image: await shrink(await readFile(f)), wall: "imagem" });
+      if (f) set(await use(await readFile(f)));
     } catch {
       setError("Não consegui abrir essa imagem.");
     }
   }
+  const image = () => pickImage(async (b) => ({ image: await shrink(b), wall: "imagem" }));
+  const photo = () => pickImage(async (b) => ({ photo: await portrait(b) }));
   const pick = (label: string, value: string, options: string[], on: (v: string) => void) => (
     <div className="setting">
       <h2>{label}</h2>
@@ -156,6 +172,17 @@ export function LookPage({ look, onChange }: { look: Look; onChange: (l: Look) =
         <div className="mine">Bora mudar a cara desse app?</div>
         <div className="hers bubble"><p>Bora! Mexe aí embaixo que eu já me visto.</p></div>
         <div className="buttons start"><button tabIndex={-1}>Um botão</button><button className="primary" tabIndex={-1}>Principal</button></div>
+      </div>
+      <div className="setting">
+        <h2>Foto da Emma</h2>
+        <div className="photo-row">
+          <Face look={look} big />
+          <div className="buttons start">
+            <button onClick={photo}><ImagePlus /> {look.photo ? "Trocar foto" : "Escolher foto"}</button>
+            {look.photo && <button onClick={() => set({ photo: undefined })}>Tirar foto</button>}
+          </div>
+        </div>
+        <p className="dim">Aparece no topo da Central e das conversas. Fica só neste aparelho.</p>
       </div>
       <div className="setting">
         <h2>Cor de destaque</h2>

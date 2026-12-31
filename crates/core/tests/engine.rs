@@ -943,7 +943,7 @@ async fn banco_da_primeira_versao_abre() {
     let c = rusqlite::Connection::open(dir.path().join("lumna.db")).unwrap();
     let pid: String = c.query_row("SELECT id FROM projects", [], |r| r.get(0)).unwrap();
     c.execute_batch(&format!(
-        "ALTER TABLE records DROP COLUMN story; ALTER TABLE projects DROP COLUMN kind; ALTER TABLE projects DROP COLUMN closed; ALTER TABLE tasks DROP COLUMN area; PRAGMA user_version=1;
+        "ALTER TABLE records DROP COLUMN story; ALTER TABLE projects DROP COLUMN kind; ALTER TABLE projects DROP COLUMN closed; ALTER TABLE tasks DROP COLUMN area; ALTER TABLE tasks DROP COLUMN tools; PRAGMA user_version=1;
          INSERT INTO records(id,project_id,kind,name,content) VALUES('r1','{pid}','lugar','Farol','Torre.');"
     )).unwrap();
     drop(c);
@@ -958,7 +958,7 @@ async fn limite_antigo_de_fabrica_vira_dois_dolares() {
         let dir = tempfile::tempdir().unwrap();
         drop(open(dir.path()));
         let c = rusqlite::Connection::open(dir.path().join("lumna.db")).unwrap();
-        c.execute_batch("ALTER TABLE projects DROP COLUMN kind; ALTER TABLE projects DROP COLUMN closed; ALTER TABLE tasks DROP COLUMN area;").unwrap();
+        c.execute_batch("ALTER TABLE projects DROP COLUMN kind; ALTER TABLE projects DROP COLUMN closed; ALTER TABLE tasks DROP COLUMN area; ALTER TABLE tasks DROP COLUMN tools;").unwrap();
         c.pragma_update(None, "user_version", version).unwrap();
         if let Some(v) = saved {
             c.execute("INSERT INTO meta VALUES('task_limit_usd',?1)", [v]).unwrap();
@@ -1550,11 +1550,109 @@ async fn banco_antigo_junta_as_tres_personalidades() {
         dir.path().join("lumna.db")
     };
     let c = rusqlite::Connection::open(&path).unwrap();
-    c.execute_batch("DELETE FROM meta WHERE key IN ('personality','base_model_id','base_effort'); PRAGMA user_version=4;").unwrap();
+    c.execute_batch("DELETE FROM meta WHERE key IN ('personality','base_model_id','base_effort'); ALTER TABLE tasks DROP COLUMN tools; PRAGMA user_version=4;").unwrap();
     drop(c);
     let app = open(dir.path());
     let b = app.call("boot", json!({}));
     assert_eq!(b["emma"]["personality"], "Você é a minha Emma, dengosa e esperta.");
     assert_eq!(b["profiles"].as_array().unwrap().iter().map(|p| p["persona"].as_str().unwrap()).collect::<Vec<_>>(), ["Aqui conversa.", "Aqui escreve.", "Aqui programa."]);
     assert!(b["emma"]["model_id"] != "" && b["profiles"][0]["model_id"].is_null());
+}
+
+fn plugin(id: &str, perms: Value, tools: Value) -> Value {
+    json!({"id": id, "name": "Água", "permissions": perms, "tools": tools})
+}
+
+/// Gravar não basta: o app abre a tela, e o defeito volta para ela corrigir antes de dizer que está pronto.
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_com_defeito_volta_para_correcao() {
+    let (url, bodies) = server(|n, _| match n {
+        0 => claude("", &[("plugin_create", json!({"manifest": plugin("agua", json!(["storage"]), json!([])), "html": "<main class='screen'>v1</main>"}))]),
+        1 => claude("Criei seu plug-in de água, está pronto!", &[]),
+        2 => claude("", &[("plugin_update", json!({"id": "agua", "html": "<main class='screen'>v2</main>"}))]),
+        _ => claude("Criei seu plug-in de água e testei os botões.", &[]),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup(&url);
+    app.call("plugin_checker", json!({"on": true}));
+    let made = app.call("chat_create", json!({"title": "x"}));
+    let conv = made["conversation"]["id"].as_str().unwrap().to_string();
+    // Faz o papel da tela: a primeira versão dá erro, a segunda passa.
+    let (e, log) = (app.e.clone(), app.log.clone());
+    tokio::spawn(async move {
+        let mut done = 0;
+        while done < 2 {
+            let asked: Vec<String> = log.0.lock().unwrap().iter().filter_map(|x| match x { Event::PluginCheck { token, .. } => Some(token.clone()), _ => None }).collect();
+            if let Some(t) = asked.get(done) {
+                let problems = if done == 0 { json!(["somar is not defined"]) } else { json!([]) };
+                dispatch(&e, "plugin_checked", &json!({"token": t, "report": {"problems": problems, "dead": [], "buttons": 2}})).unwrap();
+                done += 1;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    let t = app.send(&conv, "cria um plug-in de água");
+    let end = app.wait(&conv, &t).await;
+    assert_eq!((end["status"].as_str(), end["warning"].as_str()), (Some("done"), None), "{end}");
+    let b = bodies.lock().unwrap();
+    assert!(b[1]["messages"].to_string().contains("somar is not defined"), "o recibo conta o defeito");
+    assert!(b[2]["messages"].to_string().contains("deu erro quando o app abriu"), "não aceita dizer pronto com defeito");
+    assert_eq!(b.len(), 4, "testou de verdade, então pode dizer que testou");
+    assert_eq!(app.reply(&t), "Criei seu plug-in de água e testei os botões.");
+}
+
+/// Um plug-in instalado com ferramenta mal descrita ia em todo pedido e a API recusava a conversa inteira.
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_quebrado_nao_derruba_a_conversa() {
+    let (url, bodies) = server(|n, _| match n {
+        0 => claude("", &[("plugin_feed_buscar", json!({}))]),
+        _ => claude("Não consegui buscar agora.", &[]),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup(&url);
+    let install = |id: &str, m: Value| {
+        let d = dir.path().join("plugins").join(id);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("manifest.json"), m.to_string()).unwrap();
+        std::fs::write(d.join("index.html"), "<p>oi</p>").unwrap();
+        std::fs::write(d.join("state.json"), r#"{"enabled": true}"#).unwrap();
+    };
+    let tool = |name: &str, schema: Value, action: Value| json!([{"name": name, "description": "d", "input_schema": schema, "action": action}]);
+    install("ruim", plugin("ruim", json!(["storage"]), tool("ler", json!({"type": "string"}), json!({"kind": "storage_get", "key": "a"}))));
+    // Endereço que não existe: a busca falha, mas a tarefa segue.
+    install("feed", plugin("feed", json!(["http"]), tool("buscar", Value::Null, json!({"kind": "http_get", "url": "https://nao-existe.invalid/feed"}))));
+    let made = app.call("chat_create", json!({"title": "x"}));
+    let conv = made["conversation"]["id"].as_str().unwrap().to_string();
+    let t = app.send(&conv, "o que tem no feed?");
+    assert_eq!(app.wait(&conv, &t).await["status"], "done");
+    let b = bodies.lock().unwrap();
+    let names = b[0]["tools"].to_string();
+    assert!(names.contains("plugin_feed_buscar"), "{names}");
+    assert!(!names.contains("plugin_ruim_ler"));
+    assert!(b[1]["messages"].to_string().contains("Não consegui buscar"));
+    app.call("plugin_set_enabled", json!({"id": "ruim", "enabled": false}));
+}
+
+/// A personalidade dele vem primeiro, com nome, diz que vale mais do que as regras do app e é lembrada no fim.
+#[tokio::test(flavor = "multi_thread")]
+async fn personalidade_manda_no_jeito_de_falar() {
+    let (url, bodies) = server(|_, _| claude("Oi, meu bem.", &[])).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open(dir.path());
+    app.setup(&url);
+    let emma = app.call("boot", json!({}))["emma"].clone();
+    app.call("emma_save", json!({"personality": "Dengosa e debochada.", "model_id": emma["model_id"], "effort": emma["effort"]}));
+    let made = app.call("chat_create", json!({"title": "x"}));
+    let conv = made["conversation"]["id"].as_str().unwrap().to_string();
+    let t = app.send(&conv, "oi");
+    app.wait(&conv, &t).await;
+    let s = &bodies.lock().unwrap()[0]["system"];
+    let s = s.as_str().or(s[0]["text"].as_str()).unwrap().to_string();
+    assert!(s.starts_with("# Quem você é\n\nDengosa e debochada."), "{s}");
+    assert!(s.find("siga o que ele escreveu").unwrap() < s.find("# Como você trabalha").unwrap());
+    assert!(s.rfind("# Antes de cada resposta").unwrap() > s.rfind("# Esta é a conversa").unwrap());
 }

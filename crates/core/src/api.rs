@@ -30,7 +30,7 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
             json!({
                 "projects": db.projects()?, "stats": db.project_stats()?.into_iter().map(|(id, messages, media)| (id, json!({"messages": messages, "media": media}))).collect::<std::collections::HashMap<_, _>>(), "activity": db.activity()?.into_iter().collect::<std::collections::HashMap<_, _>>(), "providers": providers, "models": db.models()?, "profiles": db.profiles()?,
                 "task_limit_usd": db.task_limit(), "idle_secs": db.idle_secs(),
-                "voice": voice::state(e)?, "emma": emma::state(db)?,
+                "month_usd": db.spending("")?.2, "voice": voice::state(e)?, "emma": emma::state(db)?,
                 "vault": {"persistent": e.secrets.persistent(), "text": e.secrets.describe()},
             })
         }
@@ -52,7 +52,14 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
         }
         "library" => json!(library::list(e)?),
         "plugins_list" => json!(plugins::list(&e.plugins_dir)?),
-        "plugin_html" => json!({"html": plugins::html(&e.plugins_dir, s(a, "id")?)?}),
+        "plugin_checker" => {
+            e.checker.store(a["on"].as_bool().unwrap_or(false), std::sync::atomic::Ordering::Relaxed);
+            Value::Null
+        }
+        "plugin_checked" => {
+            e.plugin_checked(s(a, "token")?, de(&a["report"])?);
+            Value::Null
+        }
         "plugin_create" => {
             let m: plugins::Manifest = de(&a["manifest"])?;
             json!(plugins::create(&e.plugins_dir, &m, a["html"].as_str().unwrap_or(""))?)

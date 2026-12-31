@@ -20,7 +20,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; font-src 'self' data:; frame-src previa: http://previa.localhost; style-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; font-src 'self' data:; frame-src previa: http://previa.localhost plugin: http://plugin.localhost; style-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {

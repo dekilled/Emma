@@ -35,6 +35,8 @@ pub enum Event {
     Memory { project_id: String },
     /// Uma conversa solta virou workspace.
     Project { project: Project },
+    /// Pede para a tela abrir o plug-in escondido e contar se ele funciona.
+    PluginCheck { token: String, id: String },
 }
 
 pub trait EventSink: Send + Sync {
@@ -58,6 +60,9 @@ pub struct Engine {
     queue: Mutex<()>,
     /// App web aberto na prévia.
     pub site: Mutex<Option<crate::preview::Site>>,
+    /// Há uma tela aberta para conferir plug-ins? Sem ela, não adianta esperar.
+    pub checker: std::sync::atomic::AtomicBool,
+    checks: Mutex<HashMap<String, tokio::sync::oneshot::Sender<plugins::Check>>>,
     pub(crate) rt: tokio::runtime::Handle,
 }
 
@@ -135,10 +140,45 @@ impl Engine {
             mirror: Default::default(),
             queue: Default::default(),
             site: Default::default(),
+            checker: Default::default(),
+            checks: Default::default(),
             rt,
         };
         e.adopt(&projects_dir)?;
         Ok(Arc::new(e))
+    }
+
+    /// Abre a tela do plug-in de verdade, toca nos botões e devolve o que a Emma precisa saber.
+    /// Gravar no disco não prova que a tela funciona.
+    async fn check_plugin(&self, id: &str) -> (String, String) {
+        const UNKNOWN: &str = "O app não conseguiu abrir a tela para testar agora. Não diga que testou: conte que falta ele abrir e conferir.";
+        if !self.checker.load(std::sync::atomic::Ordering::Relaxed) {
+            return ("tela não testada".into(), UNKNOWN.into());
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let token = new_id();
+        self.checks.lock().unwrap().insert(token.clone(), tx);
+        self.sink.emit(Event::PluginCheck { token: token.clone(), id: id.into() });
+        let got = tokio::time::timeout(Duration::from_secs(20), rx).await;
+        self.checks.lock().unwrap().remove(&token);
+        let Ok(Ok(c)) = got else { return ("tela não testada".into(), UNKNOWN.into()) };
+        let _ = plugins::save_check(&self.plugins_dir, id, &c);
+        let dead = if c.dead.is_empty() { String::new() } else {
+            format!(" Estes botões não fizeram nada quando o app tocou neles: {}. Confira se é isso mesmo; se não for, corrija.", c.dead.join(", "))
+        };
+        if c.problems.is_empty() {
+            (format!("tela testada, {} botões tocados{}", c.buttons, if c.dead.is_empty() { String::new() } else { format!(", {} sem efeito", c.dead.len()) }),
+             format!("O app abriu a tela e tocou em {} botões, com dados de mentira, sem nenhum erro.{dead}", c.buttons))
+        } else {
+            (format!("a tela deu erro no teste: {}", c.problems.join("; ")),
+             format!("O app abriu a tela e ela NÃO está funcionando: {}.{dead} Corrija com plugin_update, mandando a tela inteira, antes de responder. Não diga que está pronto enquanto o teste der erro.", c.problems.join("; ")))
+        }
+    }
+
+    pub fn plugin_checked(&self, token: &str, c: plugins::Check) {
+        if let Some(tx) = self.checks.lock().unwrap().remove(token) {
+            let _ = tx.send(c);
+        }
     }
 
     pub fn create_project(&self, name: &str, instructions: &str, folder: Option<&str>) -> Result<Project> {
@@ -709,6 +749,7 @@ impl Engine {
                 End::Failed(m) => ("failed", Some(m), None),
             };
             if status == "done" {
+                let _ = me.db.set_task_tools(&task_id, None);
                 me.save_version(&task_id);
                 // O aviso de pronto entra no fim da conversa, na hora em que ficou pronto.
                 if let (Ok(t), Ok(m)) = (me.db.task(&task_id), me.db.reply(&task_id)) {
@@ -847,8 +888,16 @@ impl Engine {
         let (prov, key) = self.access(&model)?;
         let project = self.db.project(&task.project_id)?;
         let mem = memory::key(&task.project_id, &task.area);
-        let installed = plugins::list(&self.plugins_dir).unwrap_or_default();
-        let defs = tools::defs(front, &task.area, project.closed, &self.skills(&profile)?, &installed);
+        let kept = self.db.task_tools(id)?.and_then(|t| serde_json::from_str(&t).ok());
+        let defs: Vec<tools::ToolDef> = match kept {
+            Some(d) => d,
+            None => {
+                let installed = plugins::list(&self.plugins_dir).unwrap_or_default();
+                let d = tools::defs(front, &task.area, project.closed, &self.skills(&profile)?, &installed);
+                self.db.set_task_tools(id, Some(&serde_json::to_string(&d)?))?;
+                d
+            }
+        };
         let idle = Duration::from_secs(self.db.idle_secs().max(1));
         let mut unread = context::oversized_base(&self.db, &task.project_id, &root)?;
         let mut msgs = self.db.steps(id)?;
@@ -1019,10 +1068,16 @@ impl Engine {
                         }
                         let _one = lock.lock().await;
                         let mut env = tools::Env { db: &self.db, project_id: &task.project_id, conversation_id: &task.conversation_id, memory: &mem, root: &root, plugins: &self.plugins_dir, unread_base: &mut unread };
-                        let (target, ok, detail, content) = match if !defs.iter().any(|d| d.name == call.name) && !(front && tools::is_write(&call.name)) { err(format!("A ferramenta {} não existe nesta área.", call.name)) } else if front && tools::is_write(&call.name) { err("Na conversa, arquivos são gravados com start_work. Nada foi gravado.") } else { tools::run(&mut env, call) } {
+                        let (target, ok, mut detail, mut content) = match if !defs.iter().any(|d| d.name == call.name) && !(front && tools::is_write(&call.name)) { err(format!("A ferramenta {} não existe nesta área.", call.name)) } else if front && tools::is_write(&call.name) { err("Na conversa, arquivos são gravados com start_work. Nada foi gravado.") } else { tools::run(&mut env, call) } {
                             Ok(o) => (o.target, true, o.detail, o.content),
                             Err(Error(e)) => (tools::target_of(&call.input), false, e.clone(), e),
                         };
+                        if ok && matches!(call.name.as_str(), "plugin_create" | "plugin_update") {
+                            self.activity(id, "Abrindo o plug-in para testar os botões");
+                            let (short, long) = self.check_plugin(&target).await;
+                            detail = format!("{detail}; {short}");
+                            content = format!("{content}\n\n{long}");
+                        }
                         let action = self.db.add_action(id, &call.name, &target, ok, &detail)?;
                         self.sink.emit(Event::Action { action });
                         if ok && tools::changes_something(&call.name) {
@@ -1304,6 +1359,9 @@ fn preparing(tool: &str) -> &'static str {
         "save_records" => "Atualizando as fichas",
         "start_work" | "adjust_work" | "pause_work" | "resume_work" => "Combinando o trabalho",
         "read_records" => "Consultando as fichas",
+        "plugin_create" => "Criando o plug-in",
+        "plugin_update" => "Ajustando o plug-in",
+        t if t.starts_with("plugin_") => "Mexendo nos plug-ins",
         _ => "Trabalhando",
     }
 }

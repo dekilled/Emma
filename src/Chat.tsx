@@ -187,7 +187,7 @@ type Props = {
   boot: Boot; conv?: Conversation; data?: ConversationData; live: Live;
   onSend: (text: string, profile: string, files: File[]) => Promise<void>;
   onResume: (t: Task, extra: number) => void; onStop: (t: Task) => void; onSettings: (s: Section) => void;
-  area: Area; project?: Project; draft?: { text: string; nonce: number }; onDraftUsed?: () => void; info?: ProjectData; nav: ReactNode; onCommit: (id: string) => void; onCode: (workspace: string) => void; onError: (e: unknown) => void;
+  area: Area; project?: Project; info?: ProjectData; nav: ReactNode; onCommit: (id: string) => void; onCode: (workspace: string) => void; onError: (e: unknown) => void;
   onOpen: (path: string) => void; reload: () => Promise<void>;
 };
 
@@ -282,22 +282,10 @@ function Listen({ id, text, onError }: { id: string; text: string; onError: (e: 
   );
 }
 
-export default function Chat({ boot, conv, data, live, onSend, onResume, onStop, onSettings, onOpen, onCommit, onCode, onError, reload, area, project, info, nav, draft, onDraftUsed }: Props) {
+export default function Chat({ boot, conv, data, live, onSend, onResume, onStop, onSettings, onOpen, onCommit, onCode, onError, reload, area, project, info, nav }: Props) {
   const files = info?.files.map((f) => f.path) ?? [];
   const [profile, setProfile] = useState((boot.profiles.find((p) => p.id === conv?.profile_id) ?? boot.profiles.find((p) => p.key === "chat") ?? boot.profiles[0])?.id);
   const [text, setText] = useState("");
-  // Pré-prompt vindo de fora (ex.: criar plug-in): entra no composer, editável, sem
-  // enviar sozinho — e é consumido uma única vez. Sem consumir, ele ressuscitava a
-  // cada remontagem do chat (nova conversa, apagar e voltar), porque o rascunho
-  // continuava guardado no App com o mesmo nonce.
-  const consumed = useRef<number | undefined>(undefined);
-  useEffect(() => {
-    if (!draft || consumed.current === draft.nonce) return;
-    consumed.current = draft.nonce;
-    setText(draft.text);
-    field.current?.focus();
-    onDraftUsed?.();
-  }, [draft?.nonce]);
   const [error, setError] = useState("");
   const [limit, setLimit] = useState(false);
   const [sending, setSending] = useState(false);

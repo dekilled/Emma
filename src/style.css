@@ -114,7 +114,7 @@ input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--moon); fle
 .receipts li svg { color: var(--good); margin-top: 3px; }
 .receipts li[data-ok=false] svg { color: var(--bad); }
 .working { display: flex; align-items: center; gap: 12px; color: var(--dim); }
-.working button { margin-left: auto; }
+.working button { margin-left: auto; flex: none; white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) { .phases::after { animation: none; transform: translateX(40%); } .dots * { transition: none !important; } }
 .note { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 12px; background: var(--raise); }
 .note p { flex: 1 1 240px; }
@@ -661,7 +661,7 @@ li.task { border-bottom: 1px solid var(--card-line); }
 
 /* Plug-ins */
 .plugin-icon { font-size: 1.35rem; line-height: 1; flex: none; }
-.plugin-frame { width: 100%; height: 100%; min-height: 60vh; border: 0; border-radius: var(--radius, 18px); background: var(--bg); }
+.plugin-frame { width: 100%; height: 100%; min-height: 60vh; border: 0; border-radius: var(--radius, 18px); }
 .plugin-tile { flex-direction: column; align-items: stretch; padding: 14px; gap: 10px; }
 .plugin-head { display: flex; align-items: flex-start; gap: 12px; }
 .plugin-head .grow { flex: 1; min-width: 0; display: grid; gap: 2px; }
@@ -672,17 +672,12 @@ button.link { border: 0; padding: 0; min-height: 0; color: var(--moon); text-dec
 
 /* Central editável: aceso abre, apagado fica visível e esmaecido */
 .banner-edit { position: absolute; right: 16px; bottom: 16px; background: color-mix(in oklab, var(--hers) 82%, transparent); backdrop-filter: blur(8px); }
-.central-hint { margin: 0; }
 .central-card { display: grid; border-radius: 16px; background: color-mix(in oklab, var(--hers) 88%, transparent); overflow: hidden; }
 .central-card .central-open { min-height: 64px; width: 100%; justify-content: flex-start; gap: 4px 10px; padding: 10px 14px; border-radius: 0; background: none; text-align: left; }
 .central-card .central-open svg { color: var(--moon); width: 21px; height: 21px; }
 .central-card .grow { display: grid; gap: 2px; min-width: 0; }
 .central-card[data-off=true] { opacity: .45; filter: grayscale(.7); border: 1px dashed var(--line); }
 .central-card[data-off=true] .central-open { cursor: default; }
-.cards[data-editing=true] .central-card { outline: 1px dashed color-mix(in oklab, var(--moon) 55%, transparent); outline-offset: -1px; }
-.central-tools { display: flex; align-items: center; justify-content: space-between; padding: 2px 6px 6px; }
-.central-tools .icon { min-height: 36px; }
-.central-tools .icon[aria-pressed=true] { color: var(--moon); }
 
 /* Plug-in em tela cheia: sem retângulo, o papel de parede aparece atrás */
 .plugin-top { background: transparent; }
@@ -699,7 +694,6 @@ button.link { border: 0; padding: 0; min-height: 0; color: var(--moon); text-dec
 .central-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .central-shell .banner { flex: none; height: clamp(120px, 22vh, 210px); }
 .central-modules { flex: 1; min-height: 0; width: min(860px, 100%); margin: 0 auto; padding: 14px 20px 6px; display: flex; flex-direction: column; gap: 10px; }
-.central-editbar { display: grid; gap: 8px; }
 .grid-module { flex: none; display: grid; gap: 6px; }
 .app-grid { height: calc(3 * 76px + 2 * 10px); overflow: hidden; scrollbar-width: none; }
 .app-grid::-webkit-scrollbar { display: none; }
@@ -749,3 +743,57 @@ button.link { border: 0; padding: 0; min-height: 0; color: var(--moon); text-dec
 .model-tags .tag.on { color: var(--moon); border-color: color-mix(in oklab, var(--moon) 55%, transparent); }
 .provider-card .section-head { flex-wrap: wrap; }
 .provider-card .section-head .grow { flex: 1 1 130px; min-width: 0; }
+
+/* A bolha de perfil da Emma */
+.face { position: relative; flex: none; width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; background: var(--raise); box-shadow: 0 0 0 1px var(--line); }
+.face img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+.face .moon { width: 58%; height: 58%; box-shadow: inset -.4em -.2em 0 0 var(--moon); }
+.face[data-big=true] { width: 72px; height: 72px; }
+.face[data-big=true] .moon { box-shadow: inset -12px -6px 0 0 var(--moon); }
+.face[data-acting=true]::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 2px solid transparent; border-top-color: var(--moon); border-right-color: var(--moon); animation: orbit 1.1s linear infinite; }
+@keyframes orbit { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .face[data-acting=true]::after { animation: none; border-color: var(--moon); } }
+.photo-row { display: flex; align-items: center; gap: 16px; }
+
+/* Cabeçalho das conversas: solto por cima, sem faixa, com a bolha dela */
+.top.float { border: 0; background: none; gap: 6px; }
+.top.float .icon, .top.float .title { border: 1px solid var(--card-line); background: color-mix(in oklab, var(--hers) 78%, transparent); backdrop-filter: blur(12px); }
+.top.float .icon { border-radius: 50%; }
+.top.float .title { flex: 0 1 auto; margin-right: auto; max-width: 340px; display: flex; align-items: center; justify-content: flex-start; gap: 10px; padding: 3px 18px 3px 4px; border-radius: 26px; }
+.top.float .title small { color: var(--dim); }
+.top.float .title[data-acting=true] small { color: var(--moon); }
+.app:not([data-area=code]) .top.float { position: absolute; z-index: 3; inset: 0 0 auto; pointer-events: none; }
+.app:not([data-area=code]) .top.float > * { pointer-events: auto; }
+.app:not([data-area=code]) .top.float ~ .chat .thread { padding-top: calc(78px + env(safe-area-inset-top)); }
+.app:not([data-area=code]) .top.float ~ .chat { -webkit-mask-image: linear-gradient(transparent 0, #000 calc(64px + env(safe-area-inset-top))); mask-image: linear-gradient(transparent 0, #000 calc(64px + env(safe-area-inset-top))); }
+
+/* Cabeçalho da Central */
+.profile { display: flex; align-items: center; gap: 14px; min-width: 0; flex: 1; padding: 14px 72px 16px max(20px, calc(50% - 410px)); }
+.profile .grow { min-width: 0; display: grid; gap: 1px; }
+.banner .profile h1 { padding: 0; font-size: 1.75rem; }
+.profile p { margin: 0; }
+.profile small { color: color-mix(in oklab, var(--text) 78%, var(--dim)); }
+.face-button { min-height: 0; padding: 0; border: 0; border-radius: 50%; background: none; }
+
+/* Editar a Central */
+.card-editor { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.card-editor p { margin: 0; }
+.card-editor ul { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.card-editor li { display: flex; align-items: center; gap: 10px; flex: none; min-height: 54px; padding: 0 12px 0 0; border: 1px solid var(--card-line); border-radius: 14px; background: color-mix(in oklab, var(--hers) 88%, transparent); }
+.card-editor li > svg, .card-editor .plugin-icon { flex: none; width: 24px; text-align: center; color: var(--moon); }
+.card-editor li b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-editor li[data-off=true] > :is(svg, b, .plugin-icon) { opacity: .5; }
+.card-editor li[data-held=true] { border-color: var(--moon); box-shadow: 0 8px 24px #0006; }
+.card-editor li .icon { width: 36px; min-width: 36px; padding: 0; }
+.grip { display: grid; place-items: center; width: 40px; height: 52px; color: var(--dim); cursor: grab; touch-action: none; }
+.toggle, .toggle-space { flex: none; width: 48px; }
+.toggle-space { display: grid; place-items: center; color: var(--dim); }
+.toggle-space svg { width: 17px; }
+.toggle { position: relative; height: 28px; min-height: 0; padding: 0; border-radius: 14px; border: 1px solid var(--line); background: var(--field); }
+.toggle i { position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: var(--dim); transition: transform .15s; }
+.toggle[aria-checked=true] { background: var(--moon); border-color: transparent; }
+.toggle[aria-checked=true] i { transform: translateX(20px); background: var(--on-moon); }
+
+/* A tela do plug-in e o teste escondido dela */
+.plugin-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.plugin-check { position: fixed; left: 0; top: 0; width: 412px; height: 800px; border: 0; opacity: 0; pointer-events: none; z-index: -1; }

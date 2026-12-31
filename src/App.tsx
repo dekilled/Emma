@@ -5,12 +5,12 @@ import Chat from "./Chat";
 import Dots, { Area, WHERE } from "./Dots";
 import Files, { OpenFile, toB64 } from "./Files";
 import Git from "./Git";
-import { loadLook, LookPage, Wallpaper } from "./look";
+import { Face, loadLook, LookPage, Wallpaper } from "./look";
 import { Central, Library, Page, PageName, ProjectList, when } from "./Pages";
 import Panel from "./Panel";
 import Preview from "./Preview";
 import { LinkWorkspace, ProjectForm, ProjectMenu, Section, SECTIONS, Settings } from "./Settings";
-import { PluginScreen, PluginsPage } from "./Plugins";
+import { PluginChecker, PluginScreen, PluginsPage } from "./Plugins";
 import type { Plugin } from "./api";
 import { Confirm, Prompt, Sheet, useBack } from "./ui";
 
@@ -43,7 +43,6 @@ export default function App() {
   const [ask, setAsk] = useState<{ text: string; yes: string; run: () => void }>();
   const [preview, setPreview] = useState<Opened>();
   const [plugin, setPlugin] = useState<Plugin>();
-  const [draft, setDraft] = useState<{ text: string; nonce: number }>();
   const [reading, setReading] = useState<Opened>();
   const [error, setError] = useState("");
   const [left, setLeft] = useState<Area>();
@@ -162,7 +161,7 @@ export default function App() {
         if (e.project.id === project) settle(e.project);
       } else if (e.type === "memory") {
         if (e.project_id === project) loadProject(project).catch(fail);
-      } else {
+      } else if (e.type === "task") {
         const t = e.task;
         const open = t.status === "running" || t.status === "queued";
         setChat((c) => c && { ...c, tasks: c.tasks.map((x) => (x.id === t.id ? t : x)) });
@@ -235,9 +234,9 @@ export default function App() {
   }
   const fresh = () => (area === "chat" ? openProject(undefined) : newConv().then(() => {})).catch(fail);
 
-  async function send(text: string, profile_id: string, files: File[] = [], to = project) {
+  async function send(text: string, profile_id: string, files: File[] = [], to: Project | null | undefined = project) {
     setLeft(undefined);
-    let p = to, c = to && to.id === project?.id ? conv : undefined;
+    let p = to ?? undefined, c = to && to.id === project?.id ? conv : undefined;
     if (!p) {
       const made = await call<{ project: Project; conversation: Conversation }>("chat_create", { title: text || files[0].name });
       [p, c] = [made.project, made.conversation];
@@ -261,6 +260,17 @@ export default function App() {
       setRunning(({ [t.id]: _, ...rest }) => rest);
       if (ids.current.conv === c.id) setChat(now);
     }
+  }
+
+  /** Pedido feito fora do Chat, como criar um plug-in: já vai numa conversa nova, sem passar pelo campo de escrever. */
+  async function askEmma(text: string) {
+    setPlugin(undefined);
+    setView(null);
+    setPage(null);
+    setArea("chat");
+    localStorage.setItem("area", "chat");
+    await openProject(undefined);
+    await send(text, (boot!.profiles.find((p) => p.key === "chat") ?? boot!.profiles[0]).id, [], null);
   }
 
   function removeConv(c: Conversation) {
@@ -325,6 +335,9 @@ export default function App() {
   const queued = here.filter((t) => t.status === "queued").length;
   const doing = here.length - queued;
   const status = [doing && (doing === 1 ? "1 trabalho rodando" : `${doing} trabalhos rodando`), queued && `${queued} na fila`].filter(Boolean).join(", ");
+  // O que ela faz agora nesta conversa, para o cabeçalho.
+  const mine = works.filter((t) => t.conversation_id === conv?.id && t.status === "running");
+  const acting = mine.map((t) => live[t.id]?.activity).filter(Boolean).pop() ?? (mine.length ? (mine.some((t) => live[t.id]?.text) ? "Escrevendo" : "Pensando") : "");
   const quiet = (p: Project) => working.has(p.id) && <span className="phases" role="img" aria-label="Trabalhando" />;
 
   const talk = (
@@ -333,11 +346,12 @@ export default function App() {
       onSettings={settings} area={area} project={project} info={data} nav={nav} onError={fail} reload={reload}
       onCode={(w) => toWork(w).catch(fail)}
       onCommit={(id) => { setCommit(id); if (area === "code") setTab("diff"); else setView("diff"); }}
-      onOpen={(p) => project && show(project, p)} draft={draft} onDraftUsed={() => setDraft(undefined)} />
+      onOpen={(p) => project && show(project, p)} />
   );
 
   return (
     <div className="app" data-view={view ?? ""} data-area={area} data-page={shown ?? ""}>
+      <PluginChecker />
       <Wallpaper look={look} />
       <aside className="side">
         <div className="brand">
@@ -433,7 +447,7 @@ export default function App() {
           </div>
         )}
         {shown === "central" && (
-          <Central look={look} nav={nav} boot={boot} working={working}
+          <Central look={look} nav={nav} boot={boot} working={working} works={works} live={live} onPhoto={() => setPage("look")}
             onResume={enter} onError={fail}
             onOpenPlugin={(p) => { setPlugin(p); setPage("plugins"); }}
             onGo={(to) => {
@@ -471,17 +485,7 @@ export default function App() {
         {shown === "plugins" && !plugin && (
           <Page title="Plug-ins" nav={nav} onBack={() => setPage("central")} onCentral={() => setPage("central")}>
             <PluginsPage onOpen={setPlugin} onError={fail}
-              onAskEmma={(idea) => {
-                setDraft({
-                  nonce: Date.now(),
-                  text: `Emma, cria um plug-in pra mim: ${idea}. ` +
-                    "Quero uma telinha bonita, combinando com o app, fácil de entender e de usar no celular. " +
-                    "Só pede as permissões que ele realmente precisar. " +
-                    "Quando ficar pronto, me conta o que ele faz, o que ele pode acessar e se ficou alguma limitação.",
-                });
-                setPage(null);
-                go("chat");
-              }} />
+              onAskEmma={(idea) => askEmma(`Emma, cria um plug-in pra mim: ${idea}`).catch(fail)} />
           </Page>
         )}
         {shown === "plugins" && plugin && (
@@ -491,7 +495,7 @@ export default function App() {
               <h1>{plugin.manifest.icon} {plugin.manifest.name}</h1>
               <button className="icon" aria-label="Central" title="Central" onClick={() => { setPlugin(undefined); setPage("central"); }}><LayoutGrid /></button>
             </header>
-            <PluginScreen plugin={plugin} onError={fail} />
+            <PluginScreen key={plugin.manifest.id} plugin={plugin} onFix={(t) => askEmma(t).catch(fail)} />
             <footer className="page-nav">{nav}</footer>
           </>
         )}
@@ -502,11 +506,14 @@ export default function App() {
         )}
         {!shown && (
           <>
-            <header className="top">
+            <header className="top float">
               <button className="icon" aria-label="Central" title="Central" onClick={() => setPage("central")}><LayoutGrid /></button>
-              <button className="title" disabled={!project || area === "chat"} onClick={() => { setEditing(project); setView("project"); }}>
-                <strong>{project?.name ?? "Nova conversa"}</strong>
-                {(status || area !== "chat") && <small>{status || conv?.title || "Nova conversa"}</small>}
+              <button className="title" data-acting={!!acting} disabled={!project || area === "chat"} onClick={() => { setEditing(project); setView("project"); }}>
+                <Face look={look} acting={!!acting} />
+                <span className="grow">
+                  <strong>{project?.name ?? "Nova conversa"}</strong>
+                  <small role="status">{acting || status || (area === "chat" ? "Emma" : conv?.title || "Nova conversa")}</small>
+                </span>
               </button>
               {project && <button className="icon" aria-label="Nova conversa" title="Nova conversa" onClick={fresh}><MessageSquarePlus /></button>}
               <button className="icon only-small" aria-label="Conversas" title="Conversas" onClick={() => setView("menu")}><History /></button>

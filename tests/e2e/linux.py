@@ -164,6 +164,18 @@ else:
     typ(el('.box textarea'),'faz um app contador verde'); click(el('.send')); wait('document.querySelector(".run-card")&&!document.querySelector(".working")')
     click(el('.side .row[aria-current=true]~[aria-label^="Opções"]')); click(el('.side .row[aria-current=true]~[aria-label^="Renomear"]')); clear(el('.confirm input')); typ(el('.confirm input'),'Backend'); btn('Salvar nome'); wait('document.querySelector(".title small")?.innerText=="Backend"'); time.sleep(.3); shot('16-conversas'); print('duas conversas no Code: ok')
     click(el('[aria-label="Central"]')); wait('document.querySelector(".cards")'); time.sleep(.3); shot('16-central')
+    # A tela de um plug-in roda de verdade: a ponte responde, o formulário envia e o dado fica guardado.
+    js('[...document.querySelectorAll(".central-open")].find(b=>b.innerText.includes("Lembretes")).click()'); wait('document.querySelector(".plugin-frame")')
+    rq('POST',S+'/frame',{'id':{'element-6066-11e4-a52e-4f735466cecf':el('.plugin-frame')}})
+    wait('typeof Lumna=="object"&&document.querySelector("form")')
+    assert js('try { parent.document; return false } catch { return true }'), 'o plug-in alcança o app'
+    js('const [t,q]=document.querySelectorAll("form input");t.value="Regar as plantas";q.value="2030-01-15T10:30";document.querySelector("form button.primary, button.primary").click()')
+    wait('document.body.innerText.includes("Regar as plantas")&&document.body.innerText.includes("1 lembrete")'); rq('POST',S+'/frame',{'id':None})
+    assert not js('return !!document.querySelector(".plugin-stage .preview-errors")'), 'o plug-in deu erro'
+    shot('16-plugin'); click(el('[aria-label="Central"]')); wait('document.querySelector(".cards")'); print('plug-in na tela: ok')
+    # Editar a Central: a chave tira o cartão, e ele volta por ali mesmo.
+    click(el('.banner-edit')); wait('document.querySelector(".card-editor")'); click(el('.toggle[aria-label="Notícias"]')); wait('document.querySelector(".toggle[aria-label=\'Notícias\']")?.ariaChecked=="false"'); shot('16-editar')
+    click(el('.banner-edit')); wait('document.querySelector(".cards")&&![...document.querySelectorAll(".central-open")].some(b=>b.innerText.includes("Notícias"))'); print('editar a Central: ok')
     btn('Biblioteca'); wait('document.querySelectorAll(".shelf li").length>=3'); time.sleep(.5); shot('17-biblioteca')
     btn('Imagens'); wait('document.querySelector(".shelf img")?.naturalWidth>0&&[...document.querySelectorAll(".thumb")].every(t=>t.dataset.kind=="imagem")'); time.sleep(.3); shot('17-imagens'); print('imagens na biblioteca: ok'); click(el('[aria-label="Voltar"]'))
     # Cada área com a própria lista; os três pontinhos passam o projeto de uma para a outra.

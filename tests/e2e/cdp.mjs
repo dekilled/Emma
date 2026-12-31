@@ -66,6 +66,15 @@ try {
     await shot("config");
     await page.getByLabel("Central", { exact: true }).click();
     await shot("central");
+    // A tela de um plug-in roda de verdade: a ponte responde e o formulário envia.
+    await page.locator(".central-open", { hasText: "Lembretes" }).click();
+    const plugin = page.frameLocator(".plugin-frame");
+    await plugin.locator("form input").first().fill("Regar as plantas");
+    await plugin.locator("form input").nth(1).fill("2030-01-15T10:30");
+    await plugin.locator("form button.primary").click();
+    await plugin.getByText("Regar as plantas").first().waitFor();
+    await shot("plugin");
+    await page.getByLabel("Central", { exact: true }).click();
     await page.getByRole("button", { name: "Projetos", exact: true }).click();
     await page.getByRole("button", { name: "Novo projeto" }).click();
     await page.getByLabel("Nome", { exact: true }).fill("O Farol");

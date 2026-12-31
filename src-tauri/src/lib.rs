@@ -1,6 +1,6 @@
 mod vault;
 
-use lumna_core::{api, preview, Engine, Event, EventSink};
+use lumna_core::{api, plugins, preview, Engine, Event, EventSink};
 use serde_json::Value;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -49,6 +49,27 @@ pub fn run() {
                     // A prévia tem origem nula; sem isto os módulos dela mesma não carregam.
                     .header("access-control-allow-origin", "*")
                     .body(page.body);
+                if let Ok(res) = res {
+                    out.respond(res);
+                }
+            });
+        })
+        // A tela de um plug-in: endereço próprio, com a política de segurança dela, sem herdar a do app.
+        .register_asynchronous_uri_scheme_protocol("plugin", |ctx, req, out| {
+            let app = ctx.app_handle().clone();
+            let id = req.uri().path().trim_matches('/').to_string();
+            tauri::async_runtime::spawn_blocking(move || {
+                let page = app.try_state::<Arc<Engine>>().map(|e| plugins::page(&e.plugins_dir, &id));
+                let (status, body) = match page {
+                    Some(Ok(html)) => (200, html),
+                    Some(Err(e)) => (404, format!("<!doctype html><meta charset=\"utf-8\"><p>{}</p>", e.0.replace('<', "&lt;"))),
+                    None => (503, String::new()),
+                };
+                let res = tauri::http::Response::builder()
+                    .status(status)
+                    .header("content-type", "text/html; charset=utf-8")
+                    .header("cache-control", "no-store")
+                    .body(body.into_bytes());
                 if let Ok(res) = res {
                     out.respond(res);
                 }
