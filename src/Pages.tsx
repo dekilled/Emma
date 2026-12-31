@@ -168,15 +168,20 @@ function ResumeModule({ items, filter, setFilter, onOpen }: {
             <h2>Retomar</h2>
             <button className="icon" aria-label="Fechar o Retomar expandido" onClick={() => setExpanded(false)}><X /></button>
           </div>
-          <div className="chips wrap" role="radiogroup" aria-label="Tipo">
-            {([["", "Todos"], ["chat", "Conversas"], ["projeto", "Projetos"], ["code", "Code"]] as const).map(([k, n]) => (
-              <button key={k} role="radio" aria-checked={kind === k} onClick={() => setKind(k)}>{n}</button>
-            ))}
-          </div>
-          <div className="chips wrap" role="radiogroup" aria-label="Ordenar por">
-            {([["recentes", "Recentes"], ["antigos", "Mais antigos"], ["mensagens", "Mais mensagens"], ["midia-mais", "Mais mídia"], ["midia-menos", "Menos mídia"], ["artefatos", "Mais artefatos"]] as const).map(([k, n]) => (
-              <button key={k} role="radio" aria-checked={sort === k} onClick={() => setSort(k)}>{n}</button>
-            ))}
+          <div className="filter-line">
+            <div className="chips scroll" role="radiogroup" aria-label="Tipo">
+              {([["", "Todos"], ["chat", "Conversas"], ["projeto", "Projetos"], ["code", "Code"]] as const).map(([k, n]) => (
+                <button key={k} role="radio" aria-checked={kind === k} onClick={() => setKind(k)}>{n}</button>
+              ))}
+            </div>
+            <select className="sort-select" aria-label="Ordenar por" value={sort} onChange={(e) => setSort(e.target.value as ResumeSort)}>
+              <option value="recentes">Recentes</option>
+              <option value="antigos">Mais antigos</option>
+              <option value="mensagens">Mais mensagens</option>
+              <option value="midia-mais">Mais mídia</option>
+              <option value="midia-menos">Menos mídia</option>
+              <option value="artefatos">Mais artefatos</option>
+            </select>
           </div>
           <div className="resume-scroll grow">
             {sorted.map((i) => {
