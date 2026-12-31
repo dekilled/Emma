@@ -58,7 +58,7 @@ type Bridge = {
 };
 
 /** Versão desta compilação. Anda junto com package.json, Cargo.toml e tauri.conf.json. */
-export const APP_VERSION = "0.3.0";
+export const APP_VERSION = "0.4.0";
 
 export type UpdateEvent =
   | { type: "checked"; available: boolean; version: string; versionCode: number; notes: string; published_at: string }
@@ -105,3 +105,21 @@ export function keepAlive(on: boolean) {
 export const isAndroid = /Android/.test(navigator.userAgent);
 export const usd = (v: number) =>
   "US$ " + v.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: v < 1 ? 4 : 2 });
+
+export type PluginSetting = { key: string; label: string; kind: "text" | "number" | "boolean" | "select"; options?: string[]; default?: unknown };
+export type PluginTool = { name: string; description: string; input_schema?: object; action: { kind: string; [k: string]: unknown } };
+export type PluginManifest = {
+  id: string; name: string; description: string; icon: string; version: string;
+  permissions: string[]; settings: PluginSetting[]; tools: PluginTool[];
+};
+export type Plugin = { manifest: PluginManifest; enabled: boolean; settings: Record<string, unknown> };
+
+/** Notificação de plug-in: no Android vai para a barra; no resto, o navegador decide. */
+export function notifyUser(title: string, body: string) {
+  const b = bridge() as (Bridge & { notify?(t: string, b: string): void }) | undefined;
+  if (b?.notify) return b.notify(title, body);
+  if ("Notification" in window) {
+    if (Notification.permission === "granted") new Notification(title, { body });
+    else Notification.requestPermission().then((p) => { if (p === "granted") new Notification(title, { body }); });
+  }
+}

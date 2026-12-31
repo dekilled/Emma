@@ -1,0 +1,37 @@
+<main>
+  <h1>📰 Notícias</h1>
+  <p class="dim" id="feed"></p>
+  <button id="reload">Atualizar</button>
+  <ul id="list"></ul>
+  <p id="status" class="dim">Buscando…</p>
+</main>
+<script>
+async function load() {
+  const status = document.getElementById("status");
+  const settings = await Lumna.settings();
+  document.getElementById("feed").textContent = settings.feed_url || "";
+  status.textContent = "Buscando…";
+  try {
+    const { status: code, body } = await Lumna.http(settings.feed_url);
+    if (code !== 200) throw new Error("O feed respondeu " + code);
+    const doc = new DOMParser().parseFromString(body, "text/xml");
+    const items = [...doc.querySelectorAll("item")].slice(0, 30);
+    const list = document.getElementById("list");
+    list.innerHTML = "";
+    for (const item of items) {
+      const li = document.createElement("li");
+      const title = item.querySelector("title")?.textContent || "(sem título)";
+      const date = item.querySelector("pubDate")?.textContent || "";
+      li.innerHTML = `<span class="grow"><b></b><small></small></span>`;
+      li.querySelector("b").textContent = title;
+      li.querySelector("small").textContent = date ? new Date(date).toLocaleString("pt-BR") : "";
+      list.append(li);
+    }
+    status.textContent = items.length ? "" : "O feed veio sem itens.";
+  } catch (e) {
+    status.textContent = "Não consegui buscar: " + e.message + ". Confira a URL em Personalização > Plug-ins > Notícias.";
+  }
+}
+document.getElementById("reload").onclick = load;
+load();
+</script>

@@ -94,7 +94,7 @@ fn params(req: &Request) -> Result<MessageCreateParams, Failure> {
         .cache_control(CacheControl::ephemeral());
     for t in req.tools {
         let schema = ToolInputSchema::try_from(t.schema.clone()).map_err(|e| bad(e.to_string()))?;
-        p = p.add_tool(Tool::new(t.name, schema).description(t.description).eager_input_streaming(true));
+        p = p.add_tool(Tool::new(&t.name, schema).description(&t.description).eager_input_streaming(true));
     }
     if req.model.reasoning {
         p = p

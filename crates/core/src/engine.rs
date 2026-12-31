@@ -6,7 +6,7 @@ use crate::gate::{self, Facts, Rule};
 use crate::model::*;
 use crate::provider::{self, Delta, Failure, Request, Stop};
 use crate::secrets::SecretStore;
-use crate::{context, emma, err, files, git, ledger, media, memory, mirror, scene, tools, Error, Result};
+use crate::{context, emma, err, files, git, ledger, media, memory, mirror, plugins, scene, tools, Error, Result};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -45,6 +45,8 @@ pub struct Engine {
     pub db: Db,
     pub secrets: Box<dyn SecretStore>,
     projects_dir: RwLock<PathBuf>,
+    /// Plug-ins instalados, ao lado do banco, fora dos projetos.
+    pub plugins_dir: PathBuf,
     sink: Box<dyn EventSink>,
     running: Mutex<HashMap<String, CancellationToken>>,
     /// Uma escrita por vez em cada projeto, mesmo com tarefas paralelas.
@@ -119,8 +121,11 @@ impl Engine {
         let db = Db::open(db_path)?;
         std::fs::create_dir_all(&projects_dir)?;
         db.mark_interrupted()?;
+        let plugins_dir = db_path.parent().map(|d| d.join("plugins")).unwrap_or_else(|| PathBuf::from("plugins"));
+        let _ = plugins::ensure_seeded(&plugins_dir);
         let e = Engine {
             db,
+            plugins_dir,
             secrets,
             projects_dir: RwLock::new(projects_dir.clone()),
             sink,
@@ -842,7 +847,8 @@ impl Engine {
         let (prov, key) = self.access(&model)?;
         let project = self.db.project(&task.project_id)?;
         let mem = memory::key(&task.project_id, &task.area);
-        let defs = tools::defs(front, &task.area, project.closed, &self.skills(&profile)?);
+        let installed = plugins::list(&self.plugins_dir).unwrap_or_default();
+        let defs = tools::defs(front, &task.area, project.closed, &self.skills(&profile)?, &installed);
         let idle = Duration::from_secs(self.db.idle_secs().max(1));
         let mut unread = context::oversized_base(&self.db, &task.project_id, &root)?;
         let mut msgs = self.db.steps(id)?;
@@ -1012,7 +1018,7 @@ impl Engine {
                             continue;
                         }
                         let _one = lock.lock().await;
-                        let mut env = tools::Env { db: &self.db, project_id: &task.project_id, conversation_id: &task.conversation_id, memory: &mem, root: &root, unread_base: &mut unread };
+                        let mut env = tools::Env { db: &self.db, project_id: &task.project_id, conversation_id: &task.conversation_id, memory: &mem, root: &root, plugins: &self.plugins_dir, unread_base: &mut unread };
                         let (target, ok, detail, content) = match if !defs.iter().any(|d| d.name == call.name) && !(front && tools::is_write(&call.name)) { err(format!("A ferramenta {} não existe nesta área.", call.name)) } else if front && tools::is_write(&call.name) { err("Na conversa, arquivos são gravados com start_work. Nada foi gravado.") } else { tools::run(&mut env, call) } {
                             Ok(o) => (o.target, true, o.detail, o.content),
                             Err(Error(e)) => (tools::target_of(&call.input), false, e.clone(), e),
