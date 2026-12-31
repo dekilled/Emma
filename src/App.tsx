@@ -1,4 +1,4 @@
-import { EllipsisVertical, FolderOpen, FolderPlus, History, LayoutGrid, Link2, MessageSquarePlus, PanelRight, Pencil, Search, Settings as Gear, Trash2, X } from "lucide-react";
+import { ArrowLeft, EllipsisVertical, FolderOpen, FolderPlus, History, LayoutGrid, Link2, MessageSquarePlus, PanelRight, Pencil, Search, Settings as Gear, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Action, Boot, call, Conversation, filesHidden, ConversationData, keepAlive, onEvent, useDocuments, Project, ProjectData, Task } from "./api";
 import Chat from "./Chat";
@@ -10,7 +10,7 @@ import { Central, Library, Page, PageName, ProjectList, when } from "./Pages";
 import Panel from "./Panel";
 import Preview from "./Preview";
 import { LinkWorkspace, ProjectForm, ProjectMenu, Section, SECTIONS, Settings } from "./Settings";
-import { PluginScreen, PluginsDashboard } from "./Plugins";
+import { PluginScreen, PluginsPage } from "./Plugins";
 import type { Plugin } from "./api";
 import { Confirm, Prompt, Sheet, useBack } from "./ui";
 
@@ -43,6 +43,7 @@ export default function App() {
   const [ask, setAsk] = useState<{ text: string; yes: string; run: () => void }>();
   const [preview, setPreview] = useState<Opened>();
   const [plugin, setPlugin] = useState<Plugin>();
+  const [draft, setDraft] = useState<{ text: string; nonce: number }>();
   const [reading, setReading] = useState<Opened>();
   const [error, setError] = useState("");
   const [left, setLeft] = useState<Area>();
@@ -332,7 +333,7 @@ export default function App() {
       onSettings={settings} area={area} project={project} info={data} nav={nav} onError={fail} reload={reload}
       onCode={(w) => toWork(w).catch(fail)}
       onCommit={(id) => { setCommit(id); if (area === "code") setTab("diff"); else setView("diff"); }}
-      onOpen={(p) => project && show(project, p)} />
+      onOpen={(p) => project && show(project, p)} draft={draft} />
   );
 
   return (
@@ -433,7 +434,8 @@ export default function App() {
         )}
         {shown === "central" && (
           <Central look={look} nav={nav} busy={!!recent[0] && working.has(recent[0].id)} last={recent[0] && { project: recent[0], at: at(recent[0]) }}
-            onResume={() => enter(recent[0])}
+            onResume={() => enter(recent[0])} onError={fail}
+            onOpenPlugin={(p) => { setPlugin(p); setPage("plugins"); }}
             onGo={(to) => {
               if (to === "chat") return go(to);
               setMoved(undefined);
@@ -465,16 +467,33 @@ export default function App() {
           </Page>
         )}
         {shown === "library" && <Page title="Biblioteca" nav={nav} onBack={() => setPage("central")}><Library projects={boot.projects} onOpen={show} onError={fail} /></Page>}
-        {shown === "look" && <Page title="Personalização" nav={nav} onBack={() => setPage("central")}><LookPage look={look} onChange={setLook} onError={fail} /></Page>}
+        {shown === "look" && <Page title="Personalização" nav={nav} onBack={() => setPage("central")}><LookPage look={look} onChange={setLook} /></Page>}
         {shown === "plugins" && !plugin && (
           <Page title="Plug-ins" nav={nav} onBack={() => setPage("central")} onCentral={() => setPage("central")}>
-            <PluginsDashboard onOpen={setPlugin} onManage={() => setPage("look")} onError={fail} />
+            <PluginsPage onOpen={setPlugin} onError={fail}
+              onAskEmma={(idea) => {
+                setDraft({
+                  nonce: Date.now(),
+                  text: `Emma, cria um plug-in pra mim e implanta ele com a ferramenta plugin_create: ${idea}. ` +
+                    "Capricha na tela em tela cheia usando as classes do tema (.screen, .hero, .panel, .rows, .chips, .empty), " +
+                    "declara só as permissões que ele realmente usa e, se fizer sentido, ferramentas pra você usar depois. " +
+                    "Só me diz que ficou pronto com o recibo da ferramenta.",
+                });
+                setPage(null);
+                go("chat");
+              }} />
           </Page>
         )}
         {shown === "plugins" && plugin && (
-          <Page title={`${plugin.manifest.icon} ${plugin.manifest.name}`} nav={nav} onBack={() => setPlugin(undefined)} onCentral={() => { setPlugin(undefined); setPage("central"); }}>
+          <>
+            <header className="top plugin-top">
+              <button className="icon" aria-label="Voltar" onClick={() => setPlugin(undefined)}><ArrowLeft /></button>
+              <h1>{plugin.manifest.icon} {plugin.manifest.name}</h1>
+              <button className="icon" aria-label="Central" title="Central" onClick={() => { setPlugin(undefined); setPage("central"); }}><LayoutGrid /></button>
+            </header>
             <PluginScreen plugin={plugin} onError={fail} />
-          </Page>
+            <footer className="page-nav">{nav}</footer>
+          </>
         )}
         {shown === "settings" && (
           <Page title={SECTIONS.find((s) => s.key === section)?.name ?? "Configurações"} nav={nav} onBack={() => (section ? setSection(undefined) : setPage("central"))} onCentral={() => setPage("central")}>

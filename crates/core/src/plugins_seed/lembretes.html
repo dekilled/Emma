@@ -1,39 +1,94 @@
-<main>
-  <h1>⏰ Lembretes</h1>
-  <form id="add">
-    <input id="text" placeholder="O que lembrar?" required>
-    <input id="at" type="datetime-local" required>
-    <button>Adicionar</button>
+<main class="screen">
+  <header class="hero">
+    <span class="hero-icon" aria-hidden>⏰</span>
+    <div><h1>Lembretes</h1><p class="dim" id="summary">Seus horários, sem sair do Lumna.</p></div>
+  </header>
+  <form id="add" class="panel">
+    <label>O que lembrar?<input id="text" placeholder="Ex.: levar sangue para Grão Mogol" required></label>
+    <label>Quando<input id="at" type="datetime-local" required></label>
+    <div class="chips" aria-label="Horários rápidos">
+      <button type="button" data-in="60">em 1 hora</button>
+      <button type="button" data-in="180">em 3 horas</button>
+      <button type="button" data-tomorrow="1">amanhã, 8h</button>
+    </div>
+    <button class="primary big">Adicionar lembrete</button>
   </form>
-  <ul id="list"></ul>
-  <p id="empty" class="dim">Nenhum lembrete ainda. Você pode criar aqui ou pedir pra Emma: “me lembra de… às…”.</p>
+  <section id="groups" aria-live="polite"></section>
+  <div id="empty" class="empty">
+    <span class="empty-icon" aria-hidden>🌙</span><b>Nenhum lembrete por aqui</b>
+    <p class="dim">Crie um aqui em cima ou peça pra Emma no Chat: “me lembra de… às…”.</p>
+  </div>
 </main>
 <script>
 let items = [];
-async function load() {
-  items = (await Lumna.storage.get("reminders")) || [];
-  render();
-}
+const $ = (id) => document.getElementById(id);
+const pad = (n) => String(n).padStart(2, "0");
+const localValue = (d) => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+async function load() { items = (await Lumna.storage.get("reminders")) || []; render(); }
 async function save() { await Lumna.storage.set("reminders", items); render(); }
-function render() {
-  const list = document.getElementById("list");
-  document.getElementById("empty").style.display = items.length ? "none" : "";
-  list.innerHTML = "";
-  [...items].sort((a, b) => String(a.at).localeCompare(String(b.at))).forEach((item) => {
-    const li = document.createElement("li");
-    if (item.done) li.className = "done";
-    const when = new Date(item.at);
-    li.innerHTML = `<span class="grow"><b></b><small>${isNaN(when) ? item.at : when.toLocaleString("pt-BR")}</small></span>`;
-    li.querySelector("b").textContent = item.text;
-    const del = document.createElement("button");
-    del.textContent = "Apagar"; del.className = "quiet";
-    del.onclick = async () => { items = items.filter((x) => x !== item); await save(); };
-    li.append(del); list.append(li);
-  });
+function dayLabel(date) {
+  const today = new Date(); today.setHours(0,0,0,0);
+  const day = new Date(date); day.setHours(0,0,0,0);
+  const diff = Math.round((day - today) / 864e5);
+  if (diff < 0) return "Atrasados";
+  if (diff === 0) return "Hoje";
+  if (diff === 1) return "Amanhã";
+  return date.toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" });
 }
-document.getElementById("add").onsubmit = async (e) => {
+function relative(date) {
+  const mins = Math.round((date - new Date()) / 6e4);
+  if (mins < 0) return "já passou";
+  if (mins < 60) return mins <= 1 ? "agora" : `em ${mins} min`;
+  if (mins < 1440) return `em ${Math.round(mins/60)} h`;
+  return `em ${Math.round(mins/1440)} d`;
+}
+function render() {
+  const sorted = [...items].sort((a,b) => String(a.at).localeCompare(String(b.at)));
+  const pending = sorted.filter((i) => !i.done);
+  $("summary").textContent = pending.length
+    ? `${pending.length} ${pending.length === 1 ? "lembrete esperando" : "lembretes esperando"} · próximo ${relative(new Date(pending[0].at))}`
+    : "Tudo em dia por aqui.";
+  $("empty").style.display = items.length ? "none" : "";
+  const groups = new Map();
+  for (const item of sorted) {
+    const label = dayLabel(new Date(item.at));
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push(item);
+  }
+  const root = $("groups"); root.innerHTML = "";
+  for (const [label, list] of groups) {
+    const section = document.createElement("section"); section.className = "group";
+    const h = document.createElement("h2"); h.textContent = label; section.append(h);
+    const ul = document.createElement("ul"); ul.className = "rows";
+    for (const item of list) {
+      const when = new Date(item.at);
+      const li = document.createElement("li");
+      li.className = "row" + (item.done ? " done" : "");
+      li.innerHTML = `<span class="time"></span><span class="grow"><b></b><small></small></span>`;
+      li.querySelector(".time").textContent = isNaN(when) ? "--:--" : when.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+      li.querySelector("b").textContent = item.text;
+      li.querySelector("small").textContent = item.done ? "feito" : relative(when);
+      const done = document.createElement("button");
+      done.className = "quiet"; done.textContent = item.done ? "Reabrir" : "Feito";
+      done.onclick = async () => { item.done = !item.done; await save(); };
+      const del = document.createElement("button");
+      del.className = "quiet danger"; del.textContent = "Apagar";
+      del.onclick = async () => { items = items.filter((x) => x !== item); await save(); };
+      li.append(done, del); ul.append(li);
+    }
+    section.append(ul); root.append(section);
+  }
+}
+document.querySelectorAll("[data-in]").forEach((b) => b.onclick = () => {
+  $("at").value = localValue(new Date(Date.now() + Number(b.dataset.in) * 6e4)); $("text").focus();
+});
+document.querySelector("[data-tomorrow]").onclick = () => {
+  const d = new Date(); d.setDate(d.getDate()+1); d.setHours(8,0,0,0);
+  $("at").value = localValue(d); $("text").focus();
+};
+$("add").onsubmit = async (e) => {
   e.preventDefault();
-  items.push({ text: document.getElementById("text").value.trim(), at: document.getElementById("at").value, done: false });
+  items.push({ text: $("text").value.trim(), at: $("at").value, done: false });
   e.target.reset(); await save();
 };
 setInterval(async () => {
@@ -44,7 +99,7 @@ setInterval(async () => {
       await Lumna.notify("⏰ Lembrete", item.text);
     }
   }
-  if (changed) await save();
+  if (changed) await save(); else render();
 }, 20000);
 load();
 </script>

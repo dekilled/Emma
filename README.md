@@ -37,11 +37,11 @@ A conferência de frases é por palavras em português e pode errar para os dois
 
 ## Plug-ins
 
-Mini-apps dentro do Lumna, acessíveis pela Central. Você cria na mão em Personalização > Plug-ins, ou pede pra Emma no Chat ("cria um plug-in de…"): ela usa `plugin_create` com um manifesto + um HTML único, e o recibo da ferramenta é a prova — como no resto do app, ela não afirma sem ter feito. De fábrica vêm **Lembretes** e **Notícias** (feed RSS configurável); são plug-ins comuns, editáveis e apagáveis.
+Mini-apps dentro do Lumna. Os ativos moram na Central, ao lado das funcionalidades; o lápis da Central reordena tudo e acende/apaga botões (o botão **Plug-ins** nunca apaga: é a porta de criar, editar e apagar). Na página **Plug-ins** você cria com a Emma (descreve a ideia e ela implanta com `plugin_create`, com recibo da ferramenta como prova), cria na mão, importa/exporta um pacote `.lumna-plugin.json` (`{"format": "lumna-plugin", "manifest": …, "html": …}`), configura, edita e apaga. De fábrica vêm **Lembretes** e **Notícias** (feed RSS configurável); são plug-ins comuns, editáveis e apagáveis.
 
-Em Personalização dá para ativar/desativar, configurar (formulário gerado do manifesto) e apagar com os dados. Plug-in desativado some da Central e das ferramentas da Emma. As ferramentas declaradas por plug-ins ativos entram no catálogo dela como `plugin_<id>_<nome>` (também dá para chamar com `plugin_call`), e toda chamada fica registrada como ação.
+Plug-in apagado continua visível e esmaecido na Central, mas não abre e some das ferramentas da Emma; reacende pelo lápis da Central ou na página Plug-ins. As ferramentas declaradas por plug-ins ativos entram no catálogo dela como `plugin_<id>_<nome>` (também dá para chamar com `plugin_call`), e toda chamada fica registrada como ação.
 
-A tela do plug-in roda isolada (iframe sandbox, sem acesso ao app, às chaves ou aos seus arquivos) e recebe o tema: variáveis CSS `--bg`, `--card`, `--raise`, `--line`, `--text`, `--dim`, `--accent`, `--on-moon`, `--font`. A ponte é `window.Lumna`, mediada por permissão declarada no manifesto:
+A tela do plug-in roda isolada em tela cheia (iframe sandbox transparente sobre o papel de parede, sem acesso ao app, às chaves ou aos seus arquivos) e recebe o tema: variáveis CSS `--bg`, `--card`, `--raise`, `--line`, `--text`, `--dim`, `--accent`, `--on-moon`, `--font`, mais classes prontas (`.screen`, `.hero`, `.panel`, `.rows`, `.chips`, `.empty`) para já nascer no visual do app. A ponte é `window.Lumna`, mediada por permissão declarada no manifesto:
 
 - `storage` — `Lumna.storage.get/set/list/delete`: dados próprios do plug-in (até 1 MB).
 - `http` — `Lumna.http(url)`: GET pelo lado nativo (sem CORS), só http/https público, resposta até 2 MB.

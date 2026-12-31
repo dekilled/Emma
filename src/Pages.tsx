@@ -1,6 +1,7 @@
-import { AppWindow, ArrowLeft, Cable, Code, EllipsisVertical, File, FileText, Folder, Image, Images, LayoutGrid, Lock, MessageCircle, Palette, Play, Plus, Puzzle, Search, Settings as Gear } from "lucide-react";
+import { AppWindow, ArrowLeft, Cable, Check, ChevronLeft, ChevronRight, Code, EllipsisVertical, File, FileText, Folder, Image, Images, LayoutGrid, Lightbulb, Lock, MessageCircle, Palette, Pencil, Play, Plus, Puzzle, Search, Settings as Gear } from "lucide-react";
 import { ReactNode, useEffect, useRef, useState } from "react";
-import { call, LibraryItem, Project } from "./api";
+import { call, LibraryItem, Plugin, Project } from "./api";
+import { usePlugins } from "./Plugins";
 import { Picture } from "./Files";
 import { Look, Wallpaper } from "./look";
 
@@ -27,20 +28,96 @@ export function Page({ title, onBack, onCentral, action, nav, children }: { titl
   );
 }
 
-export function Central({ look, last, busy, onGo, onResume, nav }: { look: Look; last?: { project: Project; at: string }; busy: boolean; onGo: (to: "chat" | "code" | PageName) => void; onResume: () => void; nav: ReactNode }) {
-  const cards = [
-    ["chat", "Chat", MessageCircle], ["list", "Projetos", Folder], ["code", "Code", Code], ["library", "Biblioteca", Images],
-    ["settings", "Configurações", Gear], ["look", "Personalização", Palette],
-  ] as const;
+type CentralCard = {
+  id: string; name: string; icon: ReactNode; small?: string;
+  /** Plug-ins (a porta) e Conectores nunca apagam: um é a oficina, o outro ainda não existe. */
+  locked?: boolean; off?: boolean; go?: () => void; toggle?: (on: boolean) => void;
+};
+
+/** A Central é a dashboard: funcionalidades e plug-ins no mesmo tabuleiro.
+ *  Aceso abre; apagado fica visível e esmaecido, e só reacende no modo de edição (o lápis),
+ *  onde também se reordena. A ordem e as funcionalidades apagadas moram no aparelho. */
+export function Central({ look, last, busy, onGo, onOpenPlugin, onResume, onError, nav }: {
+  look: Look; last?: { project: Project; at: string }; busy: boolean;
+  onGo: (to: "chat" | "code" | PageName) => void; onOpenPlugin: (p: Plugin) => void;
+  onResume: () => void; onError: (e: unknown) => void; nav: ReactNode;
+}) {
+  const { plugins, reload } = usePlugins(onError);
+  const [editing, setEditing] = useState(false);
+  const [order, setOrder] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem("central-order") ?? "[]"); } catch { return []; }
+  });
+  const [offFeatures, setOffFeatures] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem("central-off") ?? "[]"); } catch { return []; }
+  });
+  const saveOrder = (next: string[]) => { setOrder(next); localStorage.setItem("central-order", JSON.stringify(next)); };
+  const saveOff = (next: string[]) => { setOffFeatures(next); localStorage.setItem("central-off", JSON.stringify(next)); };
+
+  const feature = (id: string, name: string, Icon: typeof MessageCircle, to: "chat" | "code" | PageName): CentralCard => ({
+    id, name, icon: <Icon />, off: offFeatures.includes(id), go: () => onGo(to),
+    toggle: (on) => saveOff(on ? offFeatures.filter((x) => x !== id) : [...offFeatures, id]),
+  });
+  const cards: CentralCard[] = [
+    feature("chat", "Chat", MessageCircle, "chat"),
+    feature("list", "Projetos", Folder, "list"),
+    feature("code", "Code", Code, "code"),
+    feature("library", "Biblioteca", Images, "library"),
+    feature("settings", "Configurações", Gear, "settings"),
+    feature("look", "Personalização", Palette, "look"),
+    { id: "plugins", name: "Plug-ins", icon: <Puzzle />, locked: true, go: () => onGo("plugins") },
+    ...(plugins ?? []).map((p): CentralCard => ({
+      id: `plugin:${p.manifest.id}`, name: p.manifest.name,
+      icon: <span className="plugin-icon" aria-hidden>{p.manifest.icon}</span>,
+      small: p.manifest.description, off: !p.enabled, go: () => onOpenPlugin(p),
+      toggle: (on) => { call("plugin_set_enabled", { id: p.manifest.id, enabled: on }).then(reload, onError); },
+    })),
+    { id: "connectors", name: "Conectores", icon: <Cable />, small: "ainda não existe", locked: true, off: true },
+  ];
+  const rank = (id: string) => { const i = order.indexOf(id); return i < 0 ? order.length + cards.findIndex((c) => c.id === id) : i; };
+  const shown = [...cards].sort((a, b) => rank(a.id) - rank(b.id));
+  const move = (id: string, by: number) => {
+    const ids = shown.map((c) => c.id);
+    const i = ids.indexOf(id), j = i + by;
+    if (j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    saveOrder(ids);
+  };
+
   return (
     <>
       <div className="page-body">
-        <div className="banner"><Wallpaper look={look} kind={look.wall === "liso" ? "montanhas" : look.wall} /><h1>Central</h1></div>
+        <div className="banner">
+          <Wallpaper look={look} kind={look.wall === "liso" ? "montanhas" : look.wall} />
+          <h1>Central</h1>
+          <button className="icon banner-edit" aria-label={editing ? "Terminar de editar a Central" : "Editar a Central: reordenar, acender e apagar"}
+            aria-pressed={editing} title={editing ? "Pronto" : "Editar"} onClick={() => setEditing(!editing)}>
+            {editing ? <Check /> : <Pencil />}
+          </button>
+        </div>
         <div className="page-in">
-          <div className="cards">
-            {cards.map(([to, name, Icon]) => <button key={to} onClick={() => onGo(to)}><Icon /> {name}</button>)}
-            <button onClick={() => onGo("plugins")}><Puzzle /> Plug-ins</button>
-            <button disabled><Cable /> Conectores <small>ainda não existe</small></button>
+          {editing && <p className="dim central-hint">Use as setas para reordenar e a lâmpada para acender ou apagar. Plug-ins fica sempre aceso: é a porta de criar, editar e apagar plug-ins.</p>}
+          <div className="cards" data-editing={editing}>
+            {shown.map((c) => (
+              <div key={c.id} className="central-card" data-off={!!c.off}>
+                <button className="central-open" aria-disabled={!editing && !!c.off}
+                  onClick={() => { if (!editing && !c.off) c.go?.(); }}>
+                  {c.icon}
+                  <span className="grow"><b>{c.name}</b>{c.small && <small>{c.small}</small>}</span>
+                </button>
+                {editing && (
+                  <span className="central-tools">
+                    <button className="icon" aria-label={`Mover ${c.name} para trás`} onClick={() => move(c.id, -1)}><ChevronLeft /></button>
+                    {!c.locked && (
+                      <button className="icon" aria-pressed={!c.off} aria-label={`${c.off ? "Acender" : "Apagar"} ${c.name}`}
+                        title={c.off ? "Acender" : "Apagar"} onClick={() => c.toggle?.(!!c.off)}>
+                        <Lightbulb />
+                      </button>
+                    )}
+                    <button className="icon" aria-label={`Mover ${c.name} para frente`} onClick={() => move(c.id, 1)}><ChevronRight /></button>
+                  </span>
+                )}
+              </div>
+            ))}
           </div>
           {last && (
             <section className="stack">
