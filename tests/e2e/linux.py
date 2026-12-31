@@ -137,6 +137,11 @@ else:
     use('0',True); shot('12-previa'); click(el('[aria-label="Fechar prévia"]')); wait('!document.querySelector(".preview")')
     use('1',True); wait('document.querySelector(".preview-errors")?.innerText.includes("quebrou")'); shot('13-previa-erro')
     click(el('[aria-label="Fechar prévia"]')); wait('!document.querySelector(".preview")'); print('prévia: ok')
+    # Ela diz que fez sem fazer: a frase sai da tela, o app começa por ela, abre o resultado e devolve o defeito.
+    typ(el('.box textarea'),'escurece o fundo do app contador'); click(el('.send')); wait('document.body.innerText.includes("começou o trabalho de verdade")'); assert 'Escureci' not in js('return document.body.innerText'), 'a mentira ficou na tela'
+    wait('document.body.innerText.includes("agora é escuro")',40); js('document.querySelectorAll("details").forEach(d=>d.open=true)'); t=js('return document.body.textContent')
+    assert 'deu erro quando o app abriu' in t and 'sem erro' in t, 'o app não testou: '+t[-900:]
+    shot('13b-mentira'); print('mentira barrada e app testado: ok')
     # Conversa solta: entrega o zip no fim.
     arrasta(0); wait('document.querySelector(".hello")&&document.querySelector(".app").dataset.area=="chat"')
     # O aviso diz onde a conversa ficou, e Voltar leva até ela.

@@ -49,7 +49,8 @@ export type LumnaEvent =
   | { type: "action"; action: Action }
   | { type: "memory"; project_id: string }
   | { type: "project"; project: Project }
-  | { type: "plugin_check"; token: string; id: string };
+  | { type: "plugin_check"; token: string; id: string }
+  | { type: "app_check"; token: string; name: string; path: string };
 
 export const call = <T = void>(cmd: string, args: object = {}) => invoke<T>("lumna", { cmd, args });
 export const onEvent = (f: (e: LumnaEvent) => void) => listen<LumnaEvent>("lumna", (e) => f(e.payload));

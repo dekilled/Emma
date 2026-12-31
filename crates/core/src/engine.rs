@@ -6,7 +6,7 @@ use crate::gate::{self, Facts, Rule};
 use crate::model::*;
 use crate::provider::{self, Delta, Failure, Request, Stop};
 use crate::secrets::SecretStore;
-use crate::{context, emma, err, files, git, ledger, media, memory, mirror, plugins, scene, tools, Error, Result};
+use crate::{context, emma, err, files, git, ledger, media, memory, mirror, plugins, scene, tools, truth, Error, Result};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -37,6 +37,8 @@ pub enum Event {
     Project { project: Project },
     /// Pede para a tela abrir o plug-in escondido e contar se ele funciona.
     PluginCheck { token: String, id: String },
+    /// O mesmo com um app web do projeto. `name` é o endereço dele em `teste://`.
+    AppCheck { token: String, name: String, path: String },
 }
 
 pub trait EventSink: Send + Sync {
@@ -60,6 +62,10 @@ pub struct Engine {
     queue: Mutex<()>,
     /// App web aberto na prévia.
     pub site: Mutex<Option<crate::preview::Site>>,
+    /// App web que o app está abrindo escondido para testar.
+    pub trial: Mutex<Option<crate::preview::Site>>,
+    /// Um teste por vez: o endereço é um só.
+    trying: tokio::sync::Mutex<()>,
     /// Há uma tela aberta para conferir plug-ins? Sem ela, não adianta esperar.
     pub checker: std::sync::atomic::AtomicBool,
     checks: Mutex<HashMap<String, tokio::sync::oneshot::Sender<plugins::Check>>>,
@@ -140,6 +146,8 @@ impl Engine {
             mirror: Default::default(),
             queue: Default::default(),
             site: Default::default(),
+            trial: Default::default(),
+            trying: Default::default(),
             checker: Default::default(),
             checks: Default::default(),
             rt,
@@ -152,16 +160,8 @@ impl Engine {
     /// Gravar no disco não prova que a tela funciona.
     async fn check_plugin(&self, id: &str) -> (String, String) {
         const UNKNOWN: &str = "O app não conseguiu abrir a tela para testar agora. Não diga que testou: conte que falta ele abrir e conferir.";
-        if !self.checker.load(std::sync::atomic::Ordering::Relaxed) {
-            return ("tela não testada".into(), UNKNOWN.into());
-        }
-        let (tx, rx) = tokio::sync::oneshot::channel();
         let token = new_id();
-        self.checks.lock().unwrap().insert(token.clone(), tx);
-        self.sink.emit(Event::PluginCheck { token: token.clone(), id: id.into() });
-        let got = tokio::time::timeout(Duration::from_secs(20), rx).await;
-        self.checks.lock().unwrap().remove(&token);
-        let Ok(Ok(c)) = got else { return ("tela não testada".into(), UNKNOWN.into()) };
+        let Some(c) = self.ask_screen(&token, Event::PluginCheck { token: token.clone(), id: id.into() }).await else { return ("tela não testada".into(), UNKNOWN.into()) };
         let _ = plugins::save_check(&self.plugins_dir, id, &c);
         let dead = if c.dead.is_empty() { String::new() } else {
             format!(" Estes botões não fizeram nada quando o app tocou neles: {}. Confira se é isso mesmo; se não for, corrija.", c.dead.join(", "))
@@ -175,8 +175,21 @@ impl Engine {
         }
     }
 
-    pub fn plugin_checked(&self, token: &str, c: plugins::Check) {
-        if let Some(tx) = self.checks.lock().unwrap().remove(token) {
+    /// Pede para a tela abrir algo escondido e espera o que ela viu.
+    async fn ask_screen(&self, token: &str, e: Event) -> Option<plugins::Check> {
+        if !self.checker.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.checks.lock().unwrap().insert(token.into(), tx);
+        self.sink.emit(e);
+        let got = tokio::time::timeout(Duration::from_secs(20), rx).await;
+        self.checks.lock().unwrap().remove(token);
+        got.ok()?.ok()
+    }
+
+    pub fn plugin_checked(&self, token: &str, c: Option<plugins::Check>) {
+        if let (Some(tx), Some(c)) = (self.checks.lock().unwrap().remove(token), c) {
             let _ = tx.send(c);
         }
     }
@@ -554,7 +567,7 @@ impl Engine {
     fn start_promised(self: &Arc<Self>, task: &Task, said: &str) -> Result<()> {
         let asked = task.request.lines().next().unwrap_or("").trim();
         let title = if asked.chars().count() > 12 { memory::clip(asked, 60) } else { "Fazer o combinado".into() };
-        let brief = format!("Ele disse: {}\n\nVocê respondeu: {}\n\nFaça agora, por inteiro, o que você disse que ia fazer, e só isso: se ele quer ir aos poucos, entregue esta parte e deixe as próximas para combinar. Use a conversa para os detalhes.", task.request.trim(), said.trim());
+        let brief = format!("Ele disse: {}{}\n\nFaça agora, por inteiro, o que ele pediu e vocês combinaram, e só isso: se ele quer ir aos poucos, entregue esta parte e deixe as próximas para combinar. Use a conversa para os detalhes.", task.request.trim(), if said.trim().is_empty() { String::new() } else { format!("\n\nVocê respondeu: {}", said.trim()) });
         let (wait, _) = self.start_work(task, &title, &brief, "", &[])?;
         let detail = if wait { "Entrou na fila: começa quando o pedido anterior terminar" } else { "Ela prometeu e não começou, então o app começou por ela" };
         let action = self.db.add_action(&task.id, "start_work", &title, true, detail)?;
@@ -581,7 +594,7 @@ impl Engine {
             Err(_) if !shown.trim().is_empty() => "",
             r => r?,
         };
-        if matches!(call.name.as_str(), "start_work" | "adjust_work") && gate::claims_work(say) {
+        if matches!(call.name.as_str(), "start_work" | "adjust_work") && (gate::claims_work(say) || truth::did(say).is_some_and(|v| !truth::KEPT.contains(&v.as_str()))) {
             return err("O campo say diz que algo já foi feito, mas o trabalho ainda vai começar. Reescreva e chame de novo. Nada começou.");
         }
         let out = if call.name == "start_work" {
@@ -970,8 +983,16 @@ impl Engine {
             }
         }
 
-        let ledger_before = ledger::snapshot(&root);
-        let mut used_rules: HashSet<Rule> = HashSet::new();
+        let ledger_before = ledger::photo(&root);
+        let resumed = msgs.iter().any(|m| matches!(m, Msg::Results { .. }));
+        let agreed = front && self.agreed(&task)?;
+        let last_work = if front { self.last_work(&task)? } else { None };
+        // Quantas vezes cada regra já devolveu a resposta.
+        let mut used_rules: HashMap<Rule, u8> = HashMap::new();
+        // Como as telas estavam quando o app abriu o que ela fez, e se o defeito já voltou para ela.
+        let (mut tried, mut told) = (0, false);
+        // História que ela colou na conversa e o app gravou.
+        let mut saved: Option<String> = None;
         let mut cuts = 0;
         let mut blank = false;
         // (caracteres enviados, tokens de entrada) da última volta, para prever o custo da próxima.
@@ -1145,34 +1166,29 @@ impl Engine {
                         // O say já foi conferido em parte, mas o texto da resposta também pode
                         // anunciar pronto antes de qualquer recibo. Não libera a conversa assim.
                         let acts = self.db.actions(id)?;
-                        let unverified = ledger::unverified_claims(
-                            &root,
-                            &self.plugins_dir,
-                            &task.request,
-                            &shown,
-                            &acts,
-                            &ledger_before,
-                            true,
-                            self.db.has_writes(&task.project_id)?,
-                        );
+                        let seen = ledger::Seen {
+                            root: &root, plugins: &self.plugins_dir, request: &task.request, actions: &acts, before: &ledger_before, after: ledger::snapshot(&root),
+                            front, past_writes: self.db.has_writes(&task.project_id)?, resumed, last_work,
+                        };
+                        let unverified = seen.unverified(&shown);
                         if unverified.is_empty() {
                             return self.finish(&shown);
                         }
-                        if used_rules.insert(Rule::UnverifiedClaim) {
+                        if again(&mut used_rules, Rule::UnverifiedClaim) {
                             self.push(id, &mut msgs, Msg::user(ledger::nudge(&unverified)))?;
-                            shown = before;
-                            self.db.set_reply(id, &shown)?;
-                            self.sink.emit(Event::Replace { task_id: id.into(), text: shown.clone() });
+                            self.show(id, &mut shown, before)?;
                             self.activity(id, "Conferindo se foi feito mesmo");
                             continue;
                         }
-                        return Ok(End::Done(Some(format!(
-                            "A resposta afirma algo que o app não confirmou: {}.",
-                            unverified.join("; ")
-                        ))));
+                        let true_part = truth::without(&shown, |s| !seen.unverified(s).is_empty());
+                        self.show(id, &mut shown, true_part)?;
+                        return Ok(End::Done(Some(format!("O app tirou da resposta o que não aconteceu: {}.", unverified.join("; ")))));
                     }
                 }
                 Stop::End => {
+                    if !front {
+                        self.try_app(id, &root, &ledger_before, resumed, &mut tried).await?;
+                    }
                     let acts = self.db.actions(id)?;
                     let ok: Vec<_> = acts.iter().filter(|a| a.ok).collect();
                     let last_write = ok.iter().rposition(|a| tools::is_write(&a.tool));
@@ -1180,16 +1196,52 @@ impl Engine {
                     // A cópia deixa a fala dela livre para ser trocada logo abaixo.
                     let said = if front && !promised { shown.clone() } else { text.clone() };
                     let past_writes = self.db.has_writes(&task.project_id)?;
-                    let unverified = ledger::unverified_claims(&root, &self.plugins_dir, &task.request, &said, &acts, &ledger_before, front, past_writes);
+                    let seen = ledger::Seen {
+                        root: &root, plugins: &self.plugins_dir, request: &task.request, actions: &acts, before: &ledger_before, after: ledger::snapshot(&root),
+                        front, past_writes, resumed, last_work,
+                    };
+                    let mut unverified = seen.unverified(&said);
+                    // Entregar quebrado volta para ela uma vez mesmo quando ela conta que está quebrado.
+                    let broken = if front { vec![] } else { seen.broken() };
+                    if !broken.is_empty() && (!std::mem::replace(&mut told, true) || !truth::admits(&said)) {
+                        unverified.extend(broken.iter().cloned());
+                    }
+                    let acted = seen.acted();
+                    let started = ok.iter().any(|a| tools::manages(&a.tool) && a.tool != "make_workspace");
+                    let hands = agreed || truth::needs_hands(&task.request);
+                    // História colada na conversa: o app grava por ela, sem esperar que ela resolva gravar.
+                    if !acted && !started && truth::pasted(&task.request, &text) == Some("texto") {
+                        let path = self.save_pasted(&task, &root, &text).await?;
+                        self.push(id, &mut msgs, Msg::Assistant { text: text.clone(), calls: vec![], raw: reply.raw })?;
+                        self.push(id, &mut msgs, Msg::user(format!("[Conferência do app] Você mandou o texto na conversa, e ele pediu arquivo. O app gravou o seu texto em {path}. Atualize as fichas e a memória com save_records e update_memory e responda a ele em uma ou duas frases, dizendo onde está, sem repetir o texto.")))?;
+                        saved = Some(path);
+                        self.show(id, &mut shown, before)?;
+                        self.activity(id, "Guardando o texto no projeto");
+                        continue;
+                    }
+                    if let (Some(path), Some("texto")) = (&saved, truth::pasted(&task.request, &text)) {
+                        self.push(id, &mut msgs, Msg::Assistant { text: text.clone(), calls: vec![], raw: reply.raw })?;
+                        self.show(id, &mut shown, before)?;
+                        return Ok(End::Done(Some(format!("Ela escreveu a história na conversa em vez de no arquivo. O app gravou para você em {path}."))));
+                    }
+                    let lie = |s: &str| {
+                        (!acted && (hands || truth::did(s).is_some() || gate::claims_work(s) || gate::promises(s)))
+                            || !seen.unverified(s).is_empty()
+                            || (!front && gate::promises(s))
+                            || (!broken.is_empty() && truth::delivers(s))
+                    };
                     let facts = Facts {
                         request: &task.request,
                         reply: &said,
                         wrote_files: last_write.is_some(),
                         changed_anything: ok.iter().any(|a| tools::changes_something(&a.tool)),
+                        acted,
+                        read: seen.read(),
+                        agreed,
                         memory_updated_after_write: mem_done || last_mem > last_write,
                         front,
                         loose: self.db.project(&task.project_id)?.kind == "chat",
-                        work_started: ok.iter().any(|a| tools::manages(&a.tool) && a.tool != "make_workspace"),
+                        work_started: started,
                         work_running: !self.db.open_works(&task.project_id)?.is_empty(),
                         past_writes,
                         unverified: &unverified,
@@ -1197,7 +1249,7 @@ impl Engine {
                     // Avisada, ela pode dizer que não era o caso.
                     let no = text.trim().trim_end_matches(['.', '!']).eq_ignore_ascii_case("ok");
                     let verdict = match gate::check(&facts) {
-                        Some(Rule::ProjectNotMade) if no && used_rules.contains(&Rule::ProjectNotMade) => None,
+                        Some(Rule::ProjectNotMade) if no && used_rules.contains_key(&Rule::ProjectNotMade) => None,
                         // Avisada, ela ficou muda: a promessa continua de pé.
                         None if promised && !facts.work_started && text.trim().is_empty() => Some(Rule::PromisedWithoutStarting),
                         v => v,
@@ -1228,14 +1280,14 @@ impl Engine {
                         continue;
                     }
                     // Depois destes avisos, um simples "ok" não entra na conversa.
-                    if (used_rules.contains(&Rule::LongTextInChat) || used_rules.contains(&Rule::PromisedWithoutStarting) || used_rules.contains(&Rule::ProjectNotMade)) && no {
+                    if (used_rules.contains_key(&Rule::LongTextInChat) || used_rules.contains_key(&Rule::PromisedWithoutStarting) || used_rules.contains_key(&Rule::ProjectNotMade)) && no {
                         shown = before.clone();
                         self.db.set_reply(id, &shown)?;
                         self.sink.emit(Event::Replace { task_id: id.into(), text: shown.clone() });
                     }
                     let raw_msg = Msg::Assistant { text: text.clone(), calls: vec![], raw: reply.raw };
                     let end = match verdict {
-                        Some(rule) if used_rules.insert(rule) => {
+                        Some(rule) if again(&mut used_rules, rule) => {
                             promised |= matches!(rule, Rule::PromisedWithoutStarting | Rule::ProjectNotMade);
                             if !text.is_empty() {
                                 self.push(id, &mut msgs, raw_msg)?;
@@ -1246,34 +1298,32 @@ impl Engine {
                                 rule.nudge().to_string()
                             };
                             self.push(id, &mut msgs, Msg::user(nudge))?;
-                            if matches!(rule, Rule::ClaimedWithoutDoing | Rule::UnverifiedClaim) {
-                                shown = before;
-                                self.db.set_reply(id, &shown)?;
-                                self.sink.emit(Event::Replace { task_id: id.into(), text: shown.clone() });
+                            if matches!(rule, Rule::ClaimedWithoutDoing | Rule::UnverifiedClaim | Rule::NothingDone) {
+                                self.show(id, &mut shown, before)?;
                             }
                             self.activity(id, "Conferindo se foi feito mesmo");
                             continue;
                         }
-                        Some(Rule::UnverifiedClaim) => {
-                            self.push(id, &mut msgs, raw_msg)?;
-                            if front {
-                                End::Done(Some(format!(
-                                    "A resposta afirma algo que o app não confirmou: {}.",
-                                    unverified.join("; ")
-                                )))
-                            } else {
-                                End::Failed(format!(
-                                    "Ela anunciou pronto, mas o registro e o disco não confirmam: {}. Toque em Continuar para ela fazer de verdade.",
-                                    unverified.join("; ")
-                                ))
+                        Some(rule @ (Rule::UnverifiedClaim | Rule::ClaimedWithoutDoing | Rule::NothingDone)) => {
+                            if !text.is_empty() {
+                                self.push(id, &mut msgs, raw_msg)?;
                             }
-                        }
-                        Some(Rule::ClaimedWithoutDoing) => {
-                            self.push(id, &mut msgs, raw_msg)?;
-                            if front {
-                                End::Done((!facts.past_writes).then(|| "A resposta fala em algo feito, mas o app não registrou nenhuma gravação nesta tarefa.".into()))
+                            // Ela insistiu: a frase falsa sai da tela, e quem conta o que houve é o app.
+                            let whole = !acted && hands && !started;
+                            let true_part = if whole { before.clone() } else { truth::without(&shown, lie) };
+                            self.show(id, &mut shown, true_part)?;
+                            let why = if unverified.is_empty() { "nada foi criado nem mudado".to_string() } else { unverified.join("; ") };
+                            if !front {
+                                End::Failed(if acted || !unverified.is_empty() {
+                                    format!("O que ela contou não confere com o que o app viu: {why}. Toque em Continuar para ela fazer de verdade.")
+                                } else {
+                                    "Não foi feito: ela disse que terminou, mas nada foi criado nem mudado. Toque em Continuar para ela fazer de verdade.".into()
+                                })
+                            } else if whole && !facts.work_running && rule != Rule::NothingDone {
+                                self.start_promised(&task, "")?;
+                                End::Done(Some("Ela respondeu como se já tivesse feito, e nada tinha mudado. O app descartou a resposta e começou o trabalho de verdade.".into()))
                             } else {
-                                End::Failed("Ela disse que fez, mas nada foi gravado. Toque em Continuar para ela fazer de verdade.".into())
+                                End::Done(Some(format!("O app tirou da resposta o que não aconteceu: {why}.")))
                             }
                         }
                         Some(Rule::ProjectNotMade) => {
@@ -1295,12 +1345,18 @@ impl Engine {
                             if facts.work_running {
                                 End::Done(Some("Ela disse que ia fazer algo mais, mas só o trabalho que já estava rodando continua. Se era outra coisa, peça de novo.".into()))
                             } else {
+                                // A mesma promessa duas vezes na tela não diz nada a mais.
+                                if !text.is_empty() && before.ends_with(&text) {
+                                    self.show(id, &mut shown, before)?;
+                                }
                                 self.start_promised(&task, &shown)?;
                                 End::Done(None)
                             }
                         }
                         Some(Rule::StoppedAtPromise) => {
                             self.push(id, &mut msgs, raw_msg)?;
+                            let true_part = truth::without(&shown, lie);
+                            self.show(id, &mut shown, true_part)?;
                             if facts.changed_anything {
                                 End::Done(Some("Ela parou dizendo que ainda ia fazer mais. Confira se ficou completo.".into()))
                             } else {
@@ -1344,6 +1400,78 @@ impl Engine {
         Ok(())
     }
 
+    /// Troca o que está na tela.
+    fn show(&self, id: &str, shown: &mut String, text: String) -> Result<()> {
+        *shown = text;
+        self.db.set_reply(id, shown)?;
+        self.sink.emit(Event::Replace { task_id: id.into(), text: shown.clone() });
+        Ok(())
+    }
+
+    /// "Pode", "bora": ele topou o que ela ofereceu, ou o que ele mesmo tinha pedido antes?
+    fn agreed(&self, task: &Task) -> Result<bool> {
+        if !truth::agrees(&task.request) {
+            return Ok(false);
+        }
+        let old: Vec<_> = self.db.messages(&task.conversation_id)?.into_iter().filter(|m| m.task_id.as_deref() != Some(&task.id)).collect();
+        let last = |role: &str| old.iter().rev().find(|m| m.role == role);
+        Ok(last("assistant").is_some_and(|m| truth::offers(&m.text)) || last("user").is_some_and(|m| truth::needs_hands(&m.text)))
+    }
+
+    /// Como está o último trabalho desta conversa, quando não terminou bem.
+    fn last_work(&self, task: &Task) -> Result<Option<&'static str>> {
+        let works: Vec<_> = self.db.conversation_tasks(&task.conversation_id)?.into_iter().filter(|t| t.parent_id.is_some()).collect();
+        let ever = works.iter().any(|t| t.status == "done");
+        Ok(works.last().and_then(|t| match t.status.as_str() {
+            "failed" => Some("falhou"),
+            "stopped" => Some("foi parado por ele"),
+            "interrupted" => Some("foi interrompido"),
+            "paused_budget" => Some("está pausado no limite de gasto"),
+            "running" | "queued" if !ever => Some("ainda não terminou"),
+            _ => None,
+        }))
+    }
+
+    /// Guarda no projeto a história que ela escreveu na conversa em vez de no arquivo.
+    async fn save_pasted(&self, task: &Task, root: &Path, text: &str) -> Result<String> {
+        let lock = self.lock_for(&task.project_id);
+        let _one = lock.lock().await;
+        let title = text.lines().find_map(|l| l.trim().strip_prefix('#').map(|t| t.trim_start_matches('#').trim())).filter(|t| !t.is_empty());
+        let name: String = title.unwrap_or(task.request.lines().next().unwrap_or("texto")).chars().take(50).map(|c| if c.is_alphanumeric() || c == '-' { c } else { ' ' }).collect();
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let path = (1..).map(|n| if n == 1 { format!("Textos/{name}.md") } else { format!("Textos/{name} {n}.md") }).find(|p| !root.join(p).exists()).unwrap_or_default();
+        files::write_bytes(root, &path, text.as_bytes())?;
+        let action = self.db.add_action(&task.id, "write_file", &path, true, &format!("Ela mandou na conversa e o app gravou: {} palavras", text.split_whitespace().count()))?;
+        self.sink.emit(Event::Action { action });
+        Ok(path)
+    }
+
+    /// Abre de verdade o app que ela acabou de fazer e anota o que aconteceu. Só de novo se algo mudou.
+    async fn try_app(&self, id: &str, root: &Path, before: &ledger::Snapshot, resumed: bool, tried: &mut u64) -> Result<()> {
+        let acts = self.db.actions(id)?;
+        let seen = ledger::Seen {
+            root, plugins: &self.plugins_dir, request: "", actions: &acts, before, after: ledger::snapshot(root),
+            front: false, past_writes: false, resumed, last_work: None,
+        };
+        let (pages, now) = (seen.pages(), seen.screens());
+        if pages.is_empty() || *tried == now {
+            return Ok(());
+        }
+        *tried = now;
+        let _one = self.trying.lock().await;
+        for page in pages {
+            self.activity(id, "Abrindo o app para testar");
+            let (site, name) = crate::preview::open(root, &page)?;
+            *self.trial.lock().unwrap() = Some(site);
+            let token = new_id();
+            let Some(c) = self.ask_screen(&token, Event::AppCheck { token: token.clone(), name, path: page.clone() }).await else { return Ok(()) };
+            let detail = if c.problems.is_empty() { format!("O app abriu e tocou nos botões ({}), sem erro", c.buttons) } else { format!("deu erro quando o app abriu: {}", c.problems.join("; ")) };
+            let action = self.db.add_action(id, "app_check", &page, c.problems.is_empty(), &detail)?;
+            self.sink.emit(Event::Action { action });
+        }
+        Ok(())
+    }
+
     fn activity(&self, id: &str, text: &str) {
         self.sink.emit(Event::Activity { task_id: id.into(), text: text.into() });
     }
@@ -1362,6 +1490,13 @@ impl Engine {
     pub fn import_file(&self, project_id: &str, path: &str, bytes: &[u8]) -> Result<u64> {
         files::write_bytes(&self.root(project_id)?, path, bytes)
     }
+}
+
+/// Conta mais uma devolução e diz se ela ainda cabe.
+fn again(used: &mut HashMap<Rule, u8>, rule: Rule) -> bool {
+    let n = used.entry(rule).or_default();
+    *n += 1;
+    *n <= rule.chances()
 }
 
 /// A área é onde o projeto mora: cada um é de Projetos ou do Code.

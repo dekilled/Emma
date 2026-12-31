@@ -167,20 +167,48 @@ function OneCheck({ id, onDone }: { id: string; onDone: (c: PluginCheck) => void
   return <iframe ref={frame} className="plugin-check" title="Teste do plug-in" aria-hidden tabIndex={-1} sandbox="allow-scripts allow-forms" src={src} />;
 }
 
-/** Quando a Emma cria ou muda um plug-in, o app abre a tela aqui, escondida, e toca nos botões. */
-export function PluginChecker() {
-  const [queue, setQueue] = useState<{ token: string; id: string }[]>([]);
+/** O app web que a Emma acabou de fazer, aberto escondido. `undefined` é "não deu para testar", que não é defeito. */
+function AppCheck({ name, onDone }: { name: string; onDone: (c?: PluginCheck) => void }) {
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [src] = useState(() => convertFileSrc(name, "teste"));
   useEffect(() => {
-    const off = onEvent((e) => { if (e.type === "plugin_check") setQueue((q) => [...q, { token: e.token, id: e.id }]); });
+    const problems: string[] = [];
+    let opened = 0;
+    const done = (buttons: number) => onDone({ problems, dead: [], buttons });
+    const on = (e: MessageEvent) => {
+      const m = e.source === frame.current?.contentWindow ? e.data?.lumna : undefined;
+      if (!m) return;
+      // Sem internet, a biblioteca de fora não abre: isso não é defeito do app.
+      if (typeof m.error === "string" && !/^Não carregou: https?:\/\/(?!teste\.)/.test(m.error) && !problems.includes(m.error) && problems.length < 5) problems.push(m.error);
+      // Um botão de recomeçar recarrega a página, e o teste já viu o que precisava.
+      if (m.started && ++opened > 1) done(1);
+      if (typeof m.checked === "number") done(m.checked);
+    };
+    addEventListener("message", on);
+    const t = setTimeout(() => (problems.length ? done(0) : onDone()), 14_000);
+    return () => { removeEventListener("message", on); clearTimeout(t); };
+  }, []);
+  return <iframe ref={frame} className="plugin-check" title="Teste do app" aria-hidden tabIndex={-1} sandbox="allow-scripts allow-forms" src={src} />;
+}
+
+/** Quando a Emma cria ou muda um plug-in ou um app, a tela dele abre aqui, escondida, e o app toca nos botões. */
+export function PluginChecker() {
+  const [queue, setQueue] = useState<{ token: string; id?: string; name?: string }[]>([]);
+  useEffect(() => {
+    const off = onEvent((e) => {
+      if (e.type === "plugin_check") setQueue((q) => [...q, { token: e.token, id: e.id }]);
+      if (e.type === "app_check") setQueue((q) => [...q, { token: e.token, name: e.name }]);
+    });
     call("plugin_checker", { on: true }).catch(() => {});
     return () => void off.then((f) => f());
   }, []);
   const now = queue[0];
   if (!now) return null;
-  return <OneCheck key={now.token} id={now.id} onDone={(report) => {
+  const done = (report?: PluginCheck) => {
     setQueue((q) => q.filter((x) => x.token !== now.token));
     call("plugin_checked", { token: now.token, report }).catch(() => {});
-  }} />;
+  };
+  return now.id ? <OneCheck key={now.token} id={now.id} onDone={done} /> : <AppCheck key={now.token} name={now.name!} onDone={done} />;
 }
 
 const BLANK_MANIFEST = JSON.stringify({

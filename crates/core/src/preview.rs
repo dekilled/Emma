@@ -45,7 +45,8 @@ pub fn save(root: &Path, data: &Value) -> Result<()> {
     files::atomic(&root.join(files::INTERNAL).join(DATA), &b)
 }
 
-pub fn serve(site: Option<&Site>, url_path: &str) -> Page {
+/// `trial` abre com o teste do app: toca nos botões e conta o que quebrou.
+pub fn serve(site: Option<&Site>, url_path: &str, trial: bool) -> Page {
     let missing = || Page { status: 404, mime: "text/plain; charset=utf-8", body: "Arquivo não encontrado".into() };
     let Some(site) = site else { return missing() };
     let path = decode(url_path);
@@ -59,7 +60,7 @@ pub fn serve(site: Option<&Site>, url_path: &str) -> Page {
     };
     let Ok(body) = std::fs::read(&file) else { return missing() };
     let mime = mime(&file);
-    let body = if mime.starts_with("text/html") { inject(&String::from_utf8_lossy(&body), &site.root).into_bytes() } else { body };
+    let body = if mime.starts_with("text/html") { inject(&String::from_utf8_lossy(&body), &site.root, trial).into_bytes() } else { body };
     Page { status: 200, mime, body }
 }
 
@@ -108,14 +109,15 @@ fn mime(p: &Path) -> &'static str {
     }
 }
 
-fn inject(html: &str, root: &Path) -> String {
+fn inject(html: &str, root: &Path, trial: bool) -> String {
     let data = std::fs::read(root.join(files::INTERNAL).join(DATA))
         .ok()
         .and_then(|b| serde_json::from_slice::<Map<String, Value>>(&b).ok())
         .unwrap_or_default();
     // "<" escapado: um valor guardado não pode fechar o script.
     let data = Value::Object(data).to_string().replace('<', "\\u003c");
-    let script = format!("<script>{}</script>", include_str!("preview.js").replace("__DADOS__", &data));
+    let check = if trial { include_str!("preview-check.js") } else { "" };
+    let script = format!("<script>{}\n{check}</script>", include_str!("preview.js").replace("__DADOS__", &data));
     let html = &readable_errors(html);
     // to_ascii_lowercase mantém os índices iguais aos do texto original.
     let low = html.to_ascii_lowercase();
@@ -160,14 +162,16 @@ mod tests {
         let (site, name) = open(t.path(), "app/index.html").unwrap();
         assert_eq!(name, "index.html");
         let s = Some(&site);
-        let html = String::from_utf8(serve(s, "/").body).unwrap();
+        let html = String::from_utf8(serve(s, "/", false).body).unwrap();
         assert!(html.contains("<head lang=\"a\"><script>") && !html.contains("</script><b>"), "{html}");
         assert!(html.contains("<script crossorigin src=\"js/a.js\">") && html.contains("<script src=\"https:"), "{html}");
-        assert_eq!(serve(s, "/js/a%20b.js").body, b"1");
-        assert_eq!(serve(s, "/tarefas/3").status, 200);
+        assert_eq!(serve(s, "/js/a%20b.js", false).body, b"1");
+        let tested = String::from_utf8(serve(s, "/", true).body).unwrap();
+        assert!(tested.contains("checked: done.size") && !html.contains("checked: done.size"), "só o teste toca nos botões");
+        assert_eq!(serve(s, "/tarefas/3", false).status, 200);
         for bad in ["/../segredo.md", "/%2e%2e/segredo.md", "/.lumna/previa.json", "/nada.js"] {
-            assert_eq!(serve(s, bad).status, 404, "{bad}");
+            assert_eq!(serve(s, bad, false).status, 404, "{bad}");
         }
-        assert_eq!(serve(None, "/").status, 404);
+        assert_eq!(serve(None, "/", false).status, 404);
     }
 }

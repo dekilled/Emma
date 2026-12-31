@@ -436,6 +436,12 @@ pub fn run(env: &mut Env, call: &Call) -> Result<Outcome> {
             } else {
                 i.content
             };
+            if existed && files::read_text(env.root, &i.path).is_ok_and(|old| old == full) {
+                if let Some(b) = i.base {
+                    env.db.set_base_file(env.project_id, &norm(&i.path), b)?;
+                }
+                return same(&i.path);
+            }
             let n = files::write_bytes(env.root, &i.path, full.as_bytes())?;
             if let Some(b) = i.base {
                 env.db.set_base_file(env.project_id, &norm(&i.path), b)?;
@@ -463,6 +469,9 @@ pub fn run(env: &mut Env, call: &Call) -> Result<Outcome> {
             let hits = if i.old_text.is_empty() { 0 } else { text.matches(&i.old_text).count() };
             if hits != 1 {
                 return err(format!("O trecho aparece {hits} vezes em \"{}\". Precisa aparecer exatamente uma. Nada foi alterado.", i.path));
+            }
+            if i.old_text == i.new_text {
+                return same(&i.path);
             }
             let n = files::write_bytes(env.root, &i.path, text.replacen(&i.old_text, &i.new_text, 1).as_bytes())?;
             let detail = format!("Editado: {n} bytes, conferido no disco");
@@ -684,6 +693,11 @@ pub fn workspace(db: &Db, name: &str) -> Result<Project> {
 
 pub fn norm(path: &str) -> String {
     path.trim().replace('\\', "/").trim_start_matches("./").to_string()
+}
+
+/// Gravar o mesmo conteúdo não é trabalho feito, e não vira recibo.
+fn same<T>(path: &str) -> Result<T> {
+    err(format!("{}: \"{path}\" já estava exatamente assim. Se era para mudar, grave o conteúdo novo; se já estava certo, diga que não precisou mexer.", crate::ledger::SAME))
 }
 
 fn not_mirror(path: &str) -> Result<()> {

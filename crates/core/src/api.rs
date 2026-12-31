@@ -57,7 +57,9 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
             Value::Null
         }
         "plugin_checked" => {
-            e.plugin_checked(s(a, "token")?, de(&a["report"])?);
+            // Sem relatório, a tela não conseguiu testar, e isso não é defeito.
+            let report = if a["report"].is_null() { None } else { Some(de(&a["report"])?) };
+            e.plugin_checked(s(a, "token")?, report);
             Value::Null
         }
         "plugin_create" => {

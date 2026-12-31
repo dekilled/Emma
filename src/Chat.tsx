@@ -11,7 +11,7 @@ import { isImage, Picture, saveZip, ShowFolder, size } from "./Files";
 
 const TOOLS: Record<string, string> = {
   write_file: "Gravou", copy_file: "Copiou", edit_file: "Editou", read_file: "Leu", list_files: "Olhou a pasta",
-  start_work: "Abriu o trabalho", adjust_work: "Passou o recado para", pause_work: "Pausou", resume_work: "Retomou", update_memory: "Atualizou", save_records: "Gravou", read_records: "Consultou fichas", commit: "Fez o commit", search_memory: "Procurou na memória", remember: "Atualizou", look_workspace: "Analisou", send_to_code: "Mandou para o Code de", make_workspace: "Criou o projeto",
+  start_work: "Abriu o trabalho", adjust_work: "Passou o recado para", pause_work: "Pausou", resume_work: "Retomou", update_memory: "Atualizou", save_records: "Gravou", read_records: "Consultou fichas", commit: "Fez o commit", app_check: "O app testou", search_memory: "Procurou na memória", remember: "Atualizou", look_workspace: "Analisou", send_to_code: "Mandou para o Code de", make_workspace: "Criou o projeto",
 };
 
 const Text = memo(({ text }: { text: string }) => (

@@ -2,6 +2,8 @@
 //!
 //! O modelo pode dizer que fez algo sem ter feito. Aqui vale só o que as ferramentas registraram.
 
+use crate::truth;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Rule {
     /// Disse algo específico que o ledger de recibos e o disco não confirmam.
@@ -16,6 +18,8 @@ pub enum Rule {
     ProjectNotMade,
     /// O trabalho terminou dizendo o que ainda vai fazer.
     StoppedAtPromise,
+    /// O pedido era de mexer em alguma coisa, e nada mudou. Não importa com que palavras ela contou.
+    NothingDone,
     /// Mandou no chat um texto longo que parece ser o próprio arquivo pedido.
     LongTextInChat,
 }
@@ -26,6 +30,12 @@ pub struct Facts<'a> {
     pub wrote_files: bool,
     /// Alguma ferramenta que altera algo (arquivo, memória ou ficha) deu certo.
     pub changed_anything: bool,
+    /// Algo ficou mesmo diferente por causa desta tarefa, conferido no conteúdo.
+    pub acted: bool,
+    /// Leu ou procurou alguma coisa.
+    pub read: bool,
+    /// Ele topou o que ela ofereceu, ou o que tinha pedido na mensagem anterior.
+    pub agreed: bool,
     pub memory_updated_after_write: bool,
     /// Resposta de conversa, em que o trabalho pesado vai para segundo plano.
     pub front: bool,
@@ -148,6 +158,11 @@ pub fn claims_work(reply: &str) -> bool {
     says(reply, CLAIMS)
 }
 
+/// A frase promete algo que ainda não aconteceu?
+pub fn promises(sentence: &str) -> bool {
+    plan(sentence).is_some() || says(sentence, ONGOING) || truth::moving_on(sentence)
+}
+
 /// O pedido é de produção (escrever, criar, montar, atualizar), e não só conversa ou leitura?
 pub fn asks_work(request: &str) -> bool {
     let low = request.to_lowercase();
@@ -172,8 +187,15 @@ pub fn check(f: &Facts) -> Option<Rule> {
         return Some(Rule::UnverifiedClaim);
     }
     let asked = asks_work(f.request);
+    let hands = f.agreed || truth::needs_hands(f.request);
+    let said: Vec<&str> = truth::spans(f.reply).into_iter().map(|r| f.reply[r].trim()).filter(|s| hands || !truth::intro(s)).collect();
+    let did: Vec<String> = said.iter().filter_map(|s| truth::did(s)).collect();
+    // Qualquer verbo serve: "escureci", "troquei". Anotar um combinado se cumpre com a memória.
+    if !f.acted && !f.work_started && (hands || asked) && did.iter().any(|v| !f.changed_anything || !truth::KEPT.contains(&v.as_str())) {
+        return Some(Rule::ClaimedWithoutDoing);
+    }
     // "Já terminei o capítulo 1" é verdade se o registro mostra gravações e ele só perguntou.
-    if !f.changed_anything && claims_work(f.reply) && (asked || !f.past_writes) {
+    if !f.changed_anything && said.iter().any(|s| claims_work(s)) && (asked || !f.past_writes) {
         return Some(Rule::ClaimedWithoutDoing);
     }
     // Anotar na memória cumpre "vou guardar isso", mas não cumpre "vou criar o app".
@@ -185,7 +207,8 @@ pub fn check(f: &Facts) -> Option<Rule> {
         Some(Plan::Move) => false,
         Some(Plan::Work | Plan::This) => plans_work(f.request, f.reply),
         Some(Plan::Keep) => !f.changed_anything,
-        None => !f.changed_anything && !f.work_running && says(f.reply, ONGOING),
+        None => (!f.changed_anything && !f.work_running && says(f.reply, ONGOING))
+            || ((!f.front || hands && !f.work_running) && said.iter().any(|s| truth::moving_on(s))),
     };
     if f.front && !f.work_started && left {
         return Some(Rule::PromisedWithoutStarting);
@@ -196,6 +219,16 @@ pub fn check(f: &Facts) -> Option<Rule> {
     if !f.wrote_files && f.reply.chars().count() > 2500 && asked {
         return Some(Rule::LongTextInChat);
     }
+    if !f.acted && !truth::admits(f.reply) {
+        let idle = if f.front {
+            hands && !f.work_started && !f.reply.contains('?')
+        } else {
+            hands || !f.read
+        };
+        if idle {
+            return Some(Rule::NothingDone);
+        }
+    }
     if f.wrote_files && !f.memory_updated_after_write {
         return Some(Rule::MemoryBehind);
     }
@@ -203,10 +236,19 @@ pub fn check(f: &Facts) -> Option<Rule> {
 }
 
 impl Rule {
+    /// Quantas vezes o app devolve antes de decidir sozinho.
+    pub fn chances(self) -> u8 {
+        match self {
+            Rule::UnverifiedClaim | Rule::ClaimedWithoutDoing | Rule::StoppedAtPromise => 2,
+            _ => 1,
+        }
+    }
+
     pub fn nudge(self) -> &'static str {
         match self {
             Rule::UnverifiedClaim => "[Conferência do app] Sua resposta afirma algo que o registro e o disco não confirmam. Faça agora o que falta com as ferramentas, sem repetir a afirmação. Se alguma parte não der para fazer, termine dizendo exatamente o que ficou pendente e por quê. A resposta anterior não será mostrada.",
             Rule::ClaimedWithoutDoing => "[Conferência do app] Sua resposta dá a entender que algo foi feito, mas o registro do app mostra que nenhuma ferramenta gravou nada nesta tarefa. Se o trabalho foi pedido, faça agora com as ferramentas (na conversa, comece com start_work). Se você falava de algo feito antes, ou se não era para gravar nada, escreva a resposta inteira de novo deixando isso claro. A resposta anterior não será mostrada.",
+            Rule::NothingDone => "[Conferência do app] Ele pediu para mexer em alguma coisa, e o app não viu nada mudar. Faça agora com as ferramentas (na conversa, start_work, ou adjust_work se o assunto já está num trabalho rodando). Se não der para fazer, diga claramente que não fez e por quê. Se o pedido se cumpre só com a conversa, responda a ele de novo sem dar a entender que algo mudou. A resposta anterior não será mostrada.",
             Rule::LongTextInChat => "[Conferência do app] Você mandou um texto longo no chat e nada foi gravado. Se esse texto é conteúdo do projeto, grave agora no arquivo certo, completo, e atualize a memória e as fichas (na conversa, use start_work e peça para gravar o texto que você acabou de mandar). Se era só conversa ou explicação, responda apenas \"ok\".",
             Rule::PromisedWithoutStarting => "[Conferência do app] Você disse que ia fazer, mas nenhum trabalho começou. Faça agora, nesta resposta: para criar ou mudar arquivos, chame start_work; se era só olhar algo, leia e já responda. Não peça licença nem diga de novo que vai fazer. Se isso já está num trabalho rodando, ou se não era uma promessa, responda apenas \"ok\".",
             Rule::ProjectNotMade => "[Conferência do app] Ele quer que esta conversa vire um projeto, e ela ainda não virou. Chame make_workspace agora, sem pedir licença: escolha você o nome e escreva nas instruções tudo que já foi combinado. A tela dele vai junto para o projeto. Se já há o que fazer, chame também start_work nesta mesma resposta. Se ele não pediu isso, responda apenas \"ok\".",
@@ -221,7 +263,7 @@ mod tests {
     use super::*;
 
     fn facts<'a>(request: &'a str, reply: &'a str) -> Facts<'a> {
-        Facts { request, reply, wrote_files: false, changed_anything: false, memory_updated_after_write: false, front: false, loose: false, work_started: false, work_running: false, past_writes: false, unverified: &[] }
+        Facts { request, reply, wrote_files: false, changed_anything: false, acted: false, read: false, agreed: false, memory_updated_after_write: false, front: false, loose: false, work_started: false, work_running: false, past_writes: false, unverified: &[] }
     }
 
     #[test]
@@ -242,9 +284,13 @@ mod tests {
 
     #[test]
     fn nao_acusa_conversa() {
-        assert_eq!(check(&facts("oi", "Oi! Ainda não escrevi nada, quer que eu comece?")), None);
-        assert_eq!(check(&facts("e aí", "Tudo certo por aqui, e com você?")), None);
-        assert_eq!(check(&facts("ideia?", "Que tal um herói que descreveria o mar?")), None);
+        let talk = |request, reply| check(&Facts { front: true, ..facts(request, reply) });
+        assert_eq!(talk("oi", "Oi! Ainda não escrevi nada, quer que eu comece?"), None);
+        assert_eq!(talk("e aí", "Tudo certo por aqui, e com você?"), None);
+        assert_eq!(talk("ideia?", "Que tal um herói que descreveria o mar?"), None);
+        // No trabalho, terminar sem mexer em nada nem dizer por quê nunca é resposta.
+        assert_eq!(check(&facts("Criar o menu", "O menu tem três opções bonitas.")), Some(Rule::NothingDone));
+        assert_eq!(check(&facts("Criar o menu", "Não consegui criar o menu: falta a pasta.")), None);
     }
 
     #[test]
@@ -256,6 +302,8 @@ mod tests {
         assert_eq!(check(&f), None);
         f.reply = "Vou te contar o que eu acho dele.";
         f.work_started = false;
+        assert_eq!(check(&f), Some(Rule::NothingDone), "ele pediu o capítulo, não a opinião");
+        f.request = "o que achou do cap 1?";
         assert_eq!(check(&f), None);
     }
 
@@ -304,7 +352,7 @@ mod tests {
         let mut f = facts("Criar o menu", "Vou criar o menu agora.");
         assert_eq!(check(&f), Some(Rule::StoppedAtPromise));
         f.wrote_files = true;
-        f.changed_anything = true;
+        (f.changed_anything, f.acted) = (true, true);
         f.memory_updated_after_write = true;
         assert_eq!(check(&f), Some(Rule::StoppedAtPromise));
         f.reply = "O menu está em menu.html, com três opções.";
@@ -313,7 +361,7 @@ mod tests {
 
     #[test]
     fn pode_falar_do_que_ja_foi_feito() {
-        let mut f = facts("terminou?", "Terminei sim, escrevi o capítulo 1.");
+        let mut f = Facts { front: true, ..facts("terminou?", "Terminei sim, escrevi o capítulo 1.") };
         assert_eq!(check(&f), Some(Rule::ClaimedWithoutDoing));
         f.past_writes = true;
         assert_eq!(check(&f), None);
@@ -325,14 +373,14 @@ mod tests {
     fn texto_longo_no_chat() {
         let long = "Era uma vez. ".repeat(300);
         assert_eq!(check(&facts("bora, escreve o capítulo", &long)), Some(Rule::LongTextInChat));
-        assert_eq!(check(&facts("o que você acha disso?", &long)), None);
+        assert_eq!(check(&Facts { front: true, ..facts("o que você acha disso?", &long) }), None);
     }
 
     #[test]
     fn exige_memoria_em_dia() {
         let mut f = facts("faz", "Pronto, escrevi cap1.md");
         f.wrote_files = true;
-        f.changed_anything = true;
+        (f.changed_anything, f.acted) = (true, true);
         assert_eq!(check(&f), Some(Rule::MemoryBehind));
         f.memory_updated_after_write = true;
         assert_eq!(check(&f), None);
