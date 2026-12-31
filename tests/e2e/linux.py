@@ -1,5 +1,5 @@
 """Passos do teste de tela no Linux, por WebDriver. Chamado por linux.sh."""
-import base64, json, os, subprocess, sys, time, urllib.error, urllib.request
+import base64, json, os, sys, time, urllib.error, urllib.request
 D='http://127.0.0.1:4444'
 def rq(m,p,b=None):
     r=urllib.request.Request(D+p,method=m,data=None if b is None else json.dumps(b).encode(),headers={'content-type':'application/json'})
@@ -47,22 +47,13 @@ elif sys.argv[1] == 'criar':
     btn('Cadastrar chave'); wait('document.querySelector(".page-body form")')
     i=xp('//span[text()="Endereço da API"]/following-sibling::input'); clear(i); typ(i,'http://127.0.0.1:8099')
     btn('Salvar provedor'); wait('document.body.innerText.includes("Salvo")')
-    # Importa pela janela de arquivos de verdade. O endereço vem no arquivo por causa do modelo simulado.
+    # O endereço vem no arquivo por causa do modelo simulado.
     arq=os.path.join(os.environ['HOME'],'provedor.md')
     open(arq,'w').write('- Nome: Minha Anthropic\n- Provedor: Anthropic\n- Endereço: http://127.0.0.1:8099\n- Chave de API: sk-gui-teste\n')
-    js('document.querySelector(".page-body .inline").scrollIntoView({block:"center"})'); click(el('.page-body .inline button')); time.sleep(2)
-    # Sem gerenciador de janelas, a janela de arquivos não ganha o teclado sozinha.
-    ids=subprocess.run(['xdotool','search','--onlyvisible','--name','.'],capture_output=True,text=True).stdout.split()
-    nomes={i:subprocess.run(['xdotool','getwindowname',i],capture_output=True,text=True).stdout.strip() for i in ids}
-    janela=next(i for i,n in nomes.items() if n and n!='Lumna')
-    subprocess.run(['xdotool','windowfocus','--sync',janela],check=True)
-    # A barra abre o campo de caminho, e ele perde letras enquanto abre. Se o caminho saiu torto a janela
-    # não fecha: escreve de novo por cima.
-    for _ in range(5):
-        for a,t in ((['key','ctrl+a'],.2),(['type',arq[0]],.7),(['type','--delay','30',arq[1:]],.7),(['key','Return'],1.2)):
-            subprocess.run(['xdotool',*a],check=True); time.sleep(t)
-        if janela not in subprocess.run(['xdotool','search','--onlyvisible','--name','.'],capture_output=True,text=True).stdout.split(): break
-    else: shot('falha'); raise SystemExit('a janela de arquivos não fechou')
+    js('document.querySelector(".page-body .inline").scrollIntoView({block:"center"})'); js('window.tocar=HTMLInputElement.prototype.click;HTMLInputElement.prototype.click=()=>{}'); click(el('.page-body .inline button'))
+    # Sob controle do teste o WebKit não abre a janela de arquivos: o arquivo entra pelo campo que ela preencheria.
+    # Aberta, ela seria cancelada na hora, então o toque que a abre fica mudo durante esta parte.
+    typ(el('body > input[type=file]'),arq); js('HTMLInputElement.prototype.click=window.tocar')
     wait('document.querySelector(".page-body .form-ok")?.innerText.includes("Minha Anthropic: importado")'); os.remove(arq); print('importar provedor: ok')
     assert js('return document.querySelectorAll(".page-body .block input")[0].value')=='Minha Anthropic', 'o cartão não atualizou'
     shot('02-config')
@@ -97,7 +88,7 @@ else:
     wait('document.body.innerText.includes("Agora a Lívia vai ao farol")'); print('ONDE PARAMOS: ok')
     js('''const c=document.createElement("canvas");c.width=c.height=1800;const g=c.getContext("2d");g.fillStyle="#2a9d6f";g.fillRect(0,0,1800,1800);
       const b=Uint8Array.from(atob(c.toDataURL("image/png").split(",")[1]),x=>x.charCodeAt(0)),d=new DataTransfer();d.items.add(new File([b],"quadrado.png",{type:"image/png"}));
-      const i=document.querySelector("input[type=file]");i.files=d.files;i.dispatchEvent(new Event("change",{bubbles:true}))''')
+      const i=document.querySelector(".composer input[type=file]");i.files=d.files;i.dispatchEvent(new Event("change",{bubbles:true}))''')
     wait('document.querySelector(".pending img")'); shot('08-anexo'); typ(el('.box textarea'),'o que tem aqui?'); click(el('.send'))
     wait('document.body.innerText.includes("Vi a imagem")&&document.querySelector(".sent img")&&!document.querySelector(".pending")'); time.sleep(.3); shot('08-anexado')
     click(el('.sent button')); wait('document.querySelector(".picture img")'); js('history.back()'); wait('!document.querySelector(".picture")'); print('anexo: ok')

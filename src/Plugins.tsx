@@ -174,6 +174,7 @@ export function PluginsPage({ onOpen, onAskEmma, onError }: {
     } catch (e) { setError(String(e)); }
   }
   async function importFile(f: File) {
+    if (f.size > 2_000_000) return setError(`"${f.name}" é grande demais para ser um pacote de plug-in.`);
     try {
       const pkg = JSON.parse(await f.text());
       await act(call("plugin_import", { package: pkg }), "Plug-in importado e já aceso na Central.");

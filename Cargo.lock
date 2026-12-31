@@ -2471,6 +2471,7 @@ dependencies = [
  "git2",
  "image",
  "libgit2-sys",
+ "openssl-sys",
  "reqwest",
  "roxmltree",
  "rusqlite",

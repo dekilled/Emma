@@ -1,8 +1,6 @@
-import { open } from "@tauri-apps/plugin-dialog";
-import { readFile } from "@tauri-apps/plugin-fs";
 import { ImagePlus } from "lucide-react";
 import { useState } from "react";
-import { isAndroid } from "./api";
+import { pickFiles } from "./ui";
 
 export type Look = { theme: "dark" | "light" | "auto"; accent: string; wall: string; image?: string; font: string; size: number; control: string; buttons: "fundo" | "transparente" | "cor"; buttonColor: string; /** Foto da Emma, só neste aparelho. */ photo?: string };
 
@@ -115,22 +113,27 @@ export function Face({ look, big, acting }: { look: Look; big?: boolean; acting?
 }
 
 /** Quadrado do meio, um pouco para cima: é onde costuma ficar o rosto. */
-async function portrait(bytes: Uint8Array): Promise<string> {
-  const img = await createImageBitmap(new Blob([bytes as BlobPart]));
-  const side = Math.min(img.width, img.height), c = document.createElement("canvas");
-  c.width = c.height = Math.min(384, side);
-  c.getContext("2d")!.drawImage(img, (img.width - side) / 2, (img.height - side) * 0.2, side, side, 0, 0, c.width, c.height);
-  return c.toDataURL("image/jpeg", 0.86);
+async function portrait(file: File): Promise<string> {
+  return paint(file, (w, h) => { const side = Math.min(w, h), to = Math.min(384, side); return [(w - side) / 2, (h - side) * 0.2, side, side, to, to]; }, 0.86);
 }
 
-async function shrink(bytes: Uint8Array): Promise<string> {
-  const img = await createImageBitmap(new Blob([bytes as BlobPart]));
-  const k = Math.min(1, 1600 / Math.max(img.width, img.height));
-  const c = document.createElement("canvas");
-  c.width = Math.round(img.width * k);
-  c.height = Math.round(img.height * k);
-  c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
-  return c.toDataURL("image/jpeg", 0.82);
+const shrink = (file: File) => paint(file, (w, h) => { const k = Math.min(1, 1600 / Math.max(w, h)); return [0, 0, w, h, Math.round(w * k), Math.round(h * k)]; }, 0.82);
+
+/** Redesenha a imagem menor. `cut` diz o recorte de origem e o tamanho final. */
+async function paint(file: File, cut: (w: number, h: number) => [number, number, number, number, number, number], quality: number): Promise<string> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    await new Promise((ok, no) => { img.onload = ok; img.onerror = () => no(`Não consegui abrir "${file.name}". Tente uma foto em JPG ou PNG.`); img.src = url; });
+    const [x, y, w, h, tw, th] = cut(img.naturalWidth, img.naturalHeight);
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, tw);
+    c.height = Math.max(1, th);
+    c.getContext("2d")!.drawImage(img, x, y, w, h, 0, 0, c.width, c.height);
+    return c.toDataURL("image/jpeg", quality);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 export function LookPage({ look, onChange }: { look: Look; onChange: (l: Look) => void }) {
@@ -146,12 +149,13 @@ export function LookPage({ look, onChange }: { look: Look; onChange: (l: Look) =
     applyLook(next);
     onChange(next);
   };
-  async function pickImage(use: (bytes: Uint8Array) => Promise<Partial<Look>>) {
+  async function pickImage(use: (f: File) => Promise<Partial<Look>>) {
+    setError("");
     try {
-      const f = await open(isAndroid ? {} : { filters: [{ name: "Imagens", extensions: ["png", "jpg", "jpeg", "webp"] }] });
-      if (f) set(await use(await readFile(f)));
-    } catch {
-      setError("Não consegui abrir essa imagem.");
+      const [f] = await pickFiles({ image: true, max: 60 });
+      if (f) set(await use(f));
+    } catch (e) {
+      setError(String(e));
     }
   }
   const image = () => pickImage(async (b) => ({ image: await shrink(b), wall: "imagem" }));

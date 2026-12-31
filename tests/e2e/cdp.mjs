@@ -74,6 +74,16 @@ try {
     await plugin.locator("form button.primary").click();
     await plugin.getByText("Regar as plantas").first().waitFor();
     await shot("plugin");
+    // Importar pelo Git numa conexão segura de verdade: no Android isto já derrubou o app inteiro.
+    const files = await page.evaluate(async () => {
+      const call = (cmd, args) => window.__TAURI_INTERNALS__.invoke("lumna", { cmd, args });
+      const p = await call("git_clone", { url: "https://github.com/octocat/Hello-World", kind: "projeto" });
+      const n = (await call("project_open", { id: p.id })).files.length;
+      await call("project_delete", { id: p.id });
+      return n;
+    });
+    if (!files) throw new Error("o repositório veio vazio");
+    console.log("importar do git: ok");
     await page.getByLabel("Central", { exact: true }).click();
     await page.getByRole("button", { name: "Projetos", exact: true }).click();
     await page.getByRole("button", { name: "Novo projeto" }).click();

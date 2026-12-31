@@ -41,12 +41,45 @@ pub struct Commit {
     pub at: i64,
 }
 
-fn open(root: &Path) -> Option<Repository> {
+/// Ajustes do libgit2 que valem para o app inteiro, antes do primeiro uso.
+fn setup() {
     static ONCE: Once = Once::new();
-    // Na pasta pública do Android os arquivos pertencem ao sistema, e o git recusaria o próprio repositório.
-    ONCE.call_once(|| unsafe {
-        let _ = git2::opts::set_verify_owner_validation(false);
+    ONCE.call_once(|| {
+        // Na pasta pública do Android os arquivos pertencem ao sistema, e o git recusaria o próprio repositório.
+        unsafe {
+            let _ = git2::opts::set_verify_owner_validation(false);
+            // Sem prazo, uma rede que emudece deixa a importação girando para sempre.
+            let _ = git2::opts::set_server_connect_timeout_in_milliseconds(20_000);
+            let _ = git2::opts::set_server_timeout_in_milliseconds(60_000);
+        }
+        // O OpenSSL embutido no Android não conhece as raízes do sistema: usa as mesmas do cliente HTTP.
+        #[cfg(target_os = "android")]
+        trust(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().map(|c| c.as_ref()));
     });
+}
+
+/// Põe certificados na loja do libgit2 e devolve quantos entraram. A opção recebe um X509 já montado:
+/// entregar os bytes DER direto lê memória inválida e derruba o app inteiro, sem erro na tela.
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+fn trust<'a>(certs: impl Iterator<Item = &'a [u8]>) -> usize {
+    use std::os::raw::{c_int, c_long};
+    certs
+        .filter(|der| unsafe {
+            let mut at = der.as_ptr();
+            let cert = openssl_sys::d2i_X509(std::ptr::null_mut(), &mut at, der.len() as c_long);
+            if cert.is_null() {
+                return false;
+            }
+            let done = libgit2_sys::git_libgit2_opts(libgit2_sys::GIT_OPT_ADD_SSL_X509_CERT as c_int, cert);
+            // A loja guarda a própria referência.
+            openssl_sys::X509_free(cert);
+            done == 0
+        })
+        .count()
+}
+
+fn open(root: &Path) -> Option<Repository> {
+    setup();
     Repository::open(root).ok()
 }
 
@@ -234,7 +267,11 @@ pub struct Credential {
 }
 
 fn validate_url(url: &str) -> Result<String> {
-    let url = url.trim().trim_end_matches('/').to_string();
+    let mut url = url.trim().trim_end_matches('/').to_string();
+    // Copiado da barra do navegador, o endereço costuma vir sem o começo.
+    if ["github.com/", "gitlab.com/", "bitbucket.org/", "codeberg.org/", "www.github.com/"].iter().any(|h| url.starts_with(h)) {
+        url = format!("https://{url}");
+    }
     if url.is_empty() {
         return err("Cole o endereço do repositório.");
     }
@@ -265,29 +302,8 @@ fn validate_branch(branch: &str) -> Result<String> {
     Ok(branch)
 }
 
-/// No Android, o OpenSSL embutido não conhece as raízes do sistema. As mesmas raízes que o
-/// cliente HTTP já usa entram na loja do libgit2 uma única vez, antes da primeira rede.
-fn ensure_tls_trust() {
-    #[cfg(target_os = "android")]
-    {
-        static ONCE: Once = Once::new();
-        ONCE.call_once(|| {
-            for cert in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
-                let der: &[u8] = cert.as_ref();
-                unsafe {
-                    let _ = libgit2_sys::git_libgit2_opts(
-                        libgit2_sys::GIT_OPT_ADD_SSL_X509_CERT as std::os::raw::c_int,
-                        der.as_ptr() as *const std::os::raw::c_void,
-                        der.len(),
-                    );
-                }
-            }
-        });
-    }
-}
-
 fn callbacks<'a>(cred: &'a Credential) -> RemoteCallbacks<'a> {
-    ensure_tls_trust();
+    setup();
     let mut cb = RemoteCallbacks::new();
     let attempts = std::rc::Rc::new(std::cell::Cell::new(0));
     cb.credentials(move |_url, username_from_url, _allowed| {
@@ -700,10 +716,37 @@ mod tests {
         assert!(erro.contains("sem commit"), "{erro}");
     }
 
+    /// O que derrubava o app ao importar no Android: as raízes entram uma a uma, e lixo é recusado sem cair.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raizes_de_seguranca_entram_sem_derrubar_o_app() {
+        setup();
+        let all = webpki_root_certs::TLS_SERVER_ROOT_CERTS;
+        assert_eq!(trust(all.iter().map(|c| c.as_ref())), all.len());
+        assert_eq!(trust([&b"lixo"[..], &[]].into_iter()), 0);
+        let t = tempfile::tempdir().unwrap();
+        // A conexão segura começa com a loja já cheia; sem ninguém do outro lado, volta erro comum.
+        assert!(clone("https://127.0.0.1:9/x.git", &t.path().join("x"), "", &Credential::default()).is_err());
+    }
+
+    /// `LUMNA_CA=<raiz em DER>`, com as raízes do sistema desligadas: importa de verdade só com o que `trust` pôs.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "usa a internet"]
+    fn importa_do_github() {
+        setup();
+        let t = tempfile::tempdir().unwrap();
+        assert_eq!(trust([&std::fs::read(std::env::var("LUMNA_CA").unwrap()).unwrap()[..]].into_iter()), 1);
+        clone("https://github.com/dekilled/Emma.git", &t.path().join("com"), "", &Credential::default()).unwrap();
+        assert!(t.path().join("com/crates/core/Cargo.toml").exists());
+        println!("{} versões", state(&t.path().join("com")).unwrap()["commits"].as_array().unwrap().len());
+    }
+
     #[test]
     fn token_dentro_do_endereco_e_recusado() {
         let t = tempfile::tempdir().unwrap();
         let erro = connect(t.path(), "https://usuario:segredo@github.com/voce/projeto.git", "", &Credential::default()).unwrap_err().0;
         assert!(erro.contains("campo próprio"), "{erro}");
+        assert_eq!(validate_url(" github.com/voce/projeto/ ").unwrap(), "https://github.com/voce/projeto");
     }
 }
