@@ -650,3 +650,12 @@ li.task { border-bottom: 1px solid var(--card-line); }
 .card-head { color: var(--text); }
 .records-head { flex-direction: column; align-items: stretch; }
 .records-head > button { align-self: flex-start; }
+
+/* Atualizações */
+.update-new { display: grid; gap: 4px; padding: 13px 14px; border: 1px solid color-mix(in oklab, var(--moon) 42%, transparent); border-radius: 14px; background: color-mix(in oklab, var(--moon) 10%, var(--field)); }
+.update-new p { margin: 0; white-space: pre-wrap; }
+.update-progress { position: relative; height: 34px; border: 1px solid var(--card-line); border-radius: 12px; background: var(--field); overflow: hidden; }
+.update-progress i { position: absolute; inset: 0 auto 0 0; background: color-mix(in oklab, var(--moon) 55%, transparent); transition: width .2s; }
+.update-progress span { position: relative; display: grid; place-items: center; height: 100%; font-size: .875rem; font-weight: 600; }
+.form-ok svg { width: 17px; height: 17px; vertical-align: -3px; margin-right: 5px; }
+.button-link { display: inline-flex; align-items: center; min-height: 42px; padding: 0 16px; border: 1px solid var(--card-line); border-radius: 12px; background: var(--field); color: var(--text); font-weight: 600; text-decoration: none; }

@@ -1,8 +1,8 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile } from "@tauri-apps/plugin-fs";
-import { ArrowRightLeft, AudioLines, ChevronDown, ChevronRight, Brain, FileDown, FileUp, Folder, FolderOpen, Gauge, GitBranch, HardDrive, KeyRound, Pencil, Play, Plus, Sparkles, Trash2 } from "lucide-react";
+import { ArrowRightLeft, AudioLines, CheckCircle2, ChevronDown, ChevronRight, Brain, Download, FileDown, FileUp, Folder, FolderOpen, Gauge, GitBranch, HardDrive, KeyRound, Pencil, Play, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { FormEvent, useEffect, useState } from "react";
-import { Boot, call, filesHidden, isAndroid, MemoryItem, Model, Profile, Project, Provider } from "./api";
+import { Boot, call, canUpdate, checkUpdate, downloadUpdate, filesHidden, installUpdate, installedVersion, isAndroid, MemoryItem, Model, onUpdate, Profile, Project, Provider, UpdateEvent } from "./api";
 import { pickedName, ShowFolder, toB64 } from "./Files";
 import { Field, Sheet } from "./ui";
 import { say, wake } from "./voice";
@@ -70,7 +70,7 @@ export function ImportProvider({ reload }: { reload: () => Promise<void> }) {
   );
 }
 
-export type Section = "models" | "voice" | "emma" | "memory" | "limits" | "storage";
+export type Section = "models" | "voice" | "emma" | "memory" | "limits" | "storage" | "update";
 export const SECTIONS: { key: Section; name: string; hint: string; icon: typeof Plus }[] = [
   { key: "models", name: "Modelos e chaves", hint: "Provedores, preços e importação", icon: KeyRound },
   { key: "voice", name: "Voz", hint: "Mandar áudio e ouvir a Emma", icon: AudioLines },
@@ -78,6 +78,7 @@ export const SECTIONS: { key: Section; name: string; hint: string; icon: typeof 
   { key: "memory", name: "Memória geral", hint: "O que a Emma lembra em todas as conversas", icon: Brain },
   { key: "limits", name: "Limites", hint: "Gasto por trabalho e tempo de espera", icon: Gauge },
   { key: "storage", name: "Armazenamento", hint: "Onde seus projetos ficam", icon: HardDrive },
+  { key: "update", name: "Atualizações", hint: "Versão do app e novas versões", icon: RefreshCw },
 ];
 
 export function Settings({ boot, section, onSection, reload, onAsk }: { boot: Boot; section?: Section; onSection: (s: Section) => void; reload: () => Promise<void>; onAsk: Ask }) {
@@ -115,6 +116,7 @@ export function Settings({ boot, section, onSection, reload, onAsk }: { boot: Bo
   if (section === "voice") return <VoiceForm boot={boot} reload={reload} />;
   if (section === "memory") return <General />;
   if (section === "limits") return <Limits boot={boot} reload={reload} />;
+  if (section === "update") return <Updates />;
   if (section === "storage")
     return (
       <>
@@ -133,6 +135,93 @@ export function Settings({ boot, section, onSection, reload, onAsk }: { boot: Bo
         <li key={key} className="tile"><button className="open" onClick={() => onSection(key)}><Icon /><span className="grow"><b>{name}</b><small>{hint}</small></span><ChevronRight className="chev" aria-hidden /></button></li>
       ))}
     </ul>
+  );
+}
+
+
+type UpdateState =
+  | { kind: "idle" }
+  | { kind: "checking" }
+  | { kind: "current"; version: string }
+  | { kind: "available"; version: string; notes: string; published_at: string }
+  | { kind: "downloading"; version: string; notes: string; published_at: string; percent: number }
+  | { kind: "ready"; version: string }
+  | { kind: "permission"; version: string }
+  | { kind: "error"; message: string };
+
+function Updates() {
+  const [state, setState] = useState<UpdateState>({ kind: "idle" });
+  const installed = installedVersion();
+  useEffect(() => onUpdate((e: UpdateEvent) => {
+    if (e.type === "checked")
+      setState(e.available
+        ? { kind: "available", version: e.version, notes: e.notes, published_at: e.published_at }
+        : { kind: "current", version: e.version });
+    else if (e.type === "progress")
+      setState((s) => s.kind === "available" || s.kind === "downloading"
+        ? { kind: "downloading", version: s.version, notes: s.notes, published_at: s.published_at, percent: e.percent }
+        : s);
+    else if (e.type === "ready") setState({ kind: "ready", version: e.version });
+    else if (e.type === "permission")
+      setState((s) => ({ kind: "permission", version: "version" in s ? s.version : "" }));
+    else setState({ kind: "error", message: e.message });
+  }), []);
+  if (!canUpdate())
+    return (
+      <section className="section-card stack">
+        <h2 className="section-label">Versão do Lumna</h2>
+        <p className="dim">Você está na versão <b>{installed.version}</b>. A atualização de dentro do app é do Android por enquanto; no computador, as novas versões saem nas releases do projeto.</p>
+        <div className="buttons start">
+          <a className="button-link" href="https://github.com/dekilled/Emma/releases" target="_blank" rel="noreferrer">Ver as versões publicadas</a>
+        </div>
+      </section>
+    );
+  const busy = state.kind === "checking" || state.kind === "downloading";
+  return (
+    <section className="section-card stack">
+      <h2 className="section-label">Versão do Lumna</h2>
+      <p className="dim">Você está na versão <b>{installed.version}</b>. As novas versões vêm das releases oficiais do projeto, sempre com a mesma assinatura, e só instalam depois do seu toque.</p>
+      {state.kind === "current" && (
+        <p className="form-ok" role="status"><CheckCircle2 /> Você já está na versão mais nova ({state.version}).</p>
+      )}
+      {(state.kind === "available" || state.kind === "downloading") && (
+        <div className="update-new">
+          <b>Versão {state.version} disponível</b>
+          {state.notes && <p className="dim">{state.notes}</p>}
+          {state.published_at && <small className="dim">Publicada em {new Date(state.published_at).toLocaleDateString("pt-BR")}</small>}
+        </div>
+      )}
+      {state.kind === "downloading" && (
+        <div className="update-progress" role="progressbar" aria-valuenow={state.percent} aria-valuemin={0} aria-valuemax={100} aria-label="Baixando a atualização">
+          <i style={{ width: `${state.percent}%` }} />
+          <span>Baixando… {state.percent}%</span>
+        </div>
+      )}
+      {state.kind === "ready" && (
+        <p className="form-ok" role="status"><CheckCircle2 /> Versão {state.version} baixada e conferida. É só instalar.</p>
+      )}
+      {state.kind === "permission" && (
+        <p className="dim" role="status">O Android precisa da sua permissão para o Lumna instalar a atualização. Libere na tela que abriu, volte aqui e toque em Instalar de novo.</p>
+      )}
+      {state.kind === "error" && <p className="form-error" role="alert">{state.message}</p>}
+      <div className="buttons start">
+        {(state.kind === "idle" || state.kind === "current" || state.kind === "error") && (
+          <button className="primary" disabled={busy} onClick={() => { setState({ kind: "checking" }); checkUpdate(); }}>
+            <RefreshCw /> {state.kind === "error" ? "Tentar de novo" : "Verificar atualização"}
+          </button>
+        )}
+        {state.kind === "checking" && <button className="primary" disabled><RefreshCw /> Verificando…</button>}
+        {state.kind === "available" && (
+          <button className="primary" onClick={() => { setState({ ...state, kind: "downloading", percent: 0 }); downloadUpdate(); }}>
+            <Download /> Baixar a versão {state.version}
+          </button>
+        )}
+        {state.kind === "downloading" && <button className="primary" disabled><Download /> Baixando…</button>}
+        {(state.kind === "ready" || state.kind === "permission") && (
+          <button className="primary" onClick={installUpdate}><Download /> Instalar agora</button>
+        )}
+      </div>
+    </section>
   );
 }
 
