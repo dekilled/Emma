@@ -200,7 +200,7 @@ pub fn get(root: &Path, id: &str) -> Result<Plugin> {
 pub fn html(root: &Path, id: &str) -> Result<String> {
     let p = get(root, id)?;
     if !p.enabled {
-        return err(format!("O plug-in \"{}\" está desativado em Personalização.", p.manifest.name));
+        return err(format!("O plug-in \"{}\" está desativado.", p.manifest.name));
     }
     Ok(std::fs::read_to_string(dir_of(root, id)?.join("index.html"))?)
 }
@@ -431,26 +431,54 @@ pub fn bridge(root: &Path, id: &str, method: &str, params: &Value) -> Result<Val
 
 // ---- Exemplos semeados na primeira execução ----
 
+/// Versão dos exemplos de fábrica. Subir aqui atualiza manifesto e HTML dos seeds
+/// já instalados, sem tocar em dados, configurações nem no liga/desliga da pessoa.
+const SEED_VERSION: &str = "2";
+
 pub fn ensure_seeded(root: &Path) -> Result<()> {
     std::fs::create_dir_all(root)?;
     let marker = root.join(".seeded");
-    if marker.exists() {
+    let installed = std::fs::read_to_string(&marker).unwrap_or_default();
+    if installed.trim() == SEED_VERSION {
         return Ok(());
     }
     for (manifest, html) in seeds() {
-        if !dir_of(root, &manifest.id)?.exists() {
+        let dir = dir_of(root, &manifest.id)?;
+        if dir.join("manifest.json").exists() {
+            // Migração: só a cara muda; data.json e state.json ficam como estão.
+            std::fs::write(dir.join("manifest.json"), serde_json::to_string_pretty(&manifest)?)?;
+            std::fs::write(dir.join("index.html"), html)?;
+        } else if installed.is_empty() {
+            // Primeira execução semeia; depois, seed apagado não ressuscita.
             create(root, &manifest, html)?;
         }
     }
-    std::fs::write(marker, "1")?;
+    std::fs::write(marker, SEED_VERSION)?;
     Ok(())
+}
+
+/// Pacote de um plug-in para exportar/importar: um JSON único, fácil de mandar e guardar.
+pub fn package(root: &Path, id: &str) -> Result<Value> {
+    let p = get(root, id)?;
+    let html = std::fs::read_to_string(dir_of(root, id)?.join("index.html"))?;
+    Ok(json!({"format": "lumna-plugin", "version": 1, "manifest": p.manifest, "html": html}))
+}
+
+pub fn import_package(root: &Path, package: &Value) -> Result<Plugin> {
+    if package["format"].as_str() != Some("lumna-plugin") {
+        return err("Este arquivo não é um pacote de plug-in do Lumna (falta \"format\": \"lumna-plugin\").");
+    }
+    let manifest: Manifest = serde_json::from_value(package["manifest"].clone())
+        .map_err(|e| crate::Error(format!("Manifesto do pacote inválido: {e}")))?;
+    let html = package["html"].as_str().unwrap_or("");
+    create(root, &manifest, html)
 }
 
 fn seeds() -> Vec<(Manifest, &'static str)> {
     vec![
         (
             serde_json::from_value(json!({
-                "id": "lembretes", "name": "Lembretes", "icon": "⏰", "version": "1.0.0",
+                "id": "lembretes", "name": "Lembretes", "icon": "⏰", "version": "2.0.0",
                 "description": "Lista de lembretes com horário. A Emma também pode adicionar e ler.",
                 "permissions": ["storage", "notify"],
                 "settings": [],
@@ -467,7 +495,7 @@ fn seeds() -> Vec<(Manifest, &'static str)> {
         ),
         (
             serde_json::from_value(json!({
-                "id": "noticias", "name": "Notícias", "icon": "📰", "version": "1.0.0",
+                "id": "noticias", "name": "Notícias", "icon": "📰", "version": "2.0.0",
                 "description": "Feed RSS configurável. A Emma pode buscar as manchetes.",
                 "permissions": ["http", "storage"],
                 "settings": [{"key": "feed_url", "label": "URL do feed RSS", "kind": "text", "default": "https://g1.globo.com/rss/g1/"}],
@@ -533,6 +561,42 @@ mod tests {
         assert_eq!(all.len(), 2);
         delete(root, "lembretes").unwrap();
         assert_eq!(list(root).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn migracao_dos_seeds_preserva_dados_e_estado() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        list(root).unwrap();
+        call_tool(root, "lembretes", "add_reminder", &json!({"text": "x", "at": "2027-01-01T10:00"})).unwrap();
+        set_enabled(root, "lembretes", false).unwrap();
+        delete(root, "noticias").unwrap();
+        // Simula a v0.4.0: marcador antigo e HTML velho, com dado e estado da pessoa.
+        std::fs::write(root.join(".seeded"), "1").unwrap();
+        std::fs::write(root.join("lembretes/index.html"), "<p>velho</p>").unwrap();
+        let all = list(root).unwrap();
+        assert_eq!(all.len(), 1, "seed apagado não ressuscita na migração");
+        let l = &all[0];
+        assert_eq!(l.manifest.version, "2.0.0");
+        assert!(!l.enabled, "liga/desliga preservado");
+        assert!(std::fs::read_to_string(root.join("lembretes/index.html")).unwrap().contains("hero"));
+        set_enabled(root, "lembretes", true).unwrap();
+        assert_eq!(call_tool(root, "lembretes", "list_reminders", &json!({})).unwrap(),
+                   json!([{"text": "x", "at": "2027-01-01T10:00"}]), "dados preservados");
+    }
+
+    #[test]
+    fn exporta_e_importa_pacote() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        create(root, &manifest(), "<p>oi</p>").unwrap();
+        let pkg = package(root, "teste").unwrap();
+        assert_eq!(pkg["format"], "lumna-plugin");
+        assert!(import_package(root, &pkg).is_err(), "id repetido não importa por cima");
+        delete(root, "teste").unwrap();
+        let back = import_package(root, &pkg).unwrap();
+        assert_eq!(back.manifest.id, "teste");
+        assert!(import_package(root, &json!({"format": "outra"})).is_err());
     }
 
     #[test]

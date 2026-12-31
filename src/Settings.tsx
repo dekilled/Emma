@@ -92,11 +92,21 @@ export function Settings({ boot, section, onSection, reload, onAsk }: { boot: Bo
         <ImportProvider reload={async () => { await reload(); setRound((n) => n + 1); }} />
       </section>
     );
+    const activeModel = boot.models.find((m) => m.id === boot.emma.model_id);
+    const activeProvider = boot.providers.find((p) => p.id === activeModel?.provider_id);
     return (
       <>
+        <section className="provider-hero">
+          <span className="provider-hero-icon"><KeyRound /></span>
+          <span className="grow">
+            <b>{activeProvider ? `${activeProvider.name} está no comando` : "Nenhum provedor no comando ainda"}</b>
+            <small>{activeModel ? `A Emma responde com ${activeModel.name}.` : "Cadastre um provedor e um modelo para a Emma responder."}</small>
+          </span>
+          <span className="provider-hero-count">{boot.providers.length} {boot.providers.length === 1 ? "provedor" : "provedores"} · {boot.models.length} {boot.models.length === 1 ? "modelo" : "modelos"}</span>
+        </section>
         <p className={boot.vault.persistent ? "dim" : "note warn"}>{boot.vault.text}</p>
         {!boot.providers.length && importBlock}
-        {boot.providers.map((p) => <ProviderCard key={p.id + round} p={p} boot={boot} reload={reload} onAsk={onAsk} />)}
+        {boot.providers.map((p) => <ProviderCard key={p.id + round} p={p} boot={boot} reload={reload} onAsk={onAsk} active={p.id === activeProvider?.id} />)}
         {adding ? (
           <ProviderCard p={{ id: "", name: "", kind: "openai", base_url: "https://" }} boot={boot} reload={async () => { await reload(); setAdding(false); }} onAsk={onAsk} />
         ) : (
@@ -341,7 +351,7 @@ function Limits({ boot, reload }: { boot: Boot; reload: () => Promise<void> }) {
 
 const num = (s: string) => Number(s.replace(",", "."));
 
-function ProviderCard({ p, boot, reload, onAsk }: { p: Provider; boot: Boot; reload: () => Promise<void>; onAsk: Ask }) {
+function ProviderCard({ p, boot, reload, onAsk, active }: { p: Provider; boot: Boot; reload: () => Promise<void>; onAsk: Ask; active?: boolean }) {
   const [v, setV] = useState(p);
   const [key, setKey] = useState("");
   const [model, setModel] = useState<Model>();
@@ -353,10 +363,11 @@ function ProviderCard({ p, boot, reload, onAsk }: { p: Provider; boot: Boot; rel
     if (await run(() => call("provider_save", { provider, key }))) setKey("");
   }
   return (
-    <div className="block stack">
+    <div className="block stack provider-card" data-active={!!active}>
       <div className="section-head">
         <span className="avatar" aria-hidden>{(v.name || "?").trim().charAt(0).toUpperCase() || "?"}</span>
         <span className="grow"><b>{v.name || "Novo provedor"}</b><small>{v.kind === "anthropic" ? "Anthropic" : VOICES[v.kind] ? `${VOICES[v.kind].name} (só voz)` : "Compatível com OpenAI"}</small></span>
+        {active && <span className="status-chip active-chip"><i />Em uso</span>}
         <span className="status-chip" data-on={!!p.has_key}><i />{p.has_key ? "Chave guardada" : "Sem chave"}</span>
       </div>
       <form className="stack" onSubmit={submit}>
@@ -385,8 +396,10 @@ function ProviderCard({ p, boot, reload, onAsk }: { p: Provider; boot: Boot; rel
         <div className="models">
           <h3 className="section-label">Modelos · preço por milhão</h3>
           {models.map((m) => model?.id === m.id ? null : (
-            <button key={m.id} className="model-row" onClick={() => setModel(m)}>
-              <b>{m.name}</b>
+            <button key={m.id} className="model-row" data-active={m.id === boot.emma.model_id} onClick={() => setModel(m)}>
+              <span className="grow"><b>{m.name}</b>
+                <small className="model-tags">{m.id === boot.emma.model_id && <span className="tag on">modelo da Emma</span>}{m.reasoning && <span className="tag">raciocínio</span>}<span className="tag">até {m.max_output.toLocaleString("pt-BR")} tokens</span></small>
+              </span>
               <span className="price">US$ {m.price_in} entrada<br />US$ {m.price_out} saída</span>
             </button>
           ))}

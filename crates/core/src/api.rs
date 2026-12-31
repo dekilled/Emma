@@ -28,7 +28,7 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
                 providers.push(v);
             }
             json!({
-                "projects": db.projects()?, "activity": db.activity()?.into_iter().collect::<std::collections::HashMap<_, _>>(), "providers": providers, "models": db.models()?, "profiles": db.profiles()?,
+                "projects": db.projects()?, "stats": db.project_stats()?.into_iter().map(|(id, messages, media)| (id, json!({"messages": messages, "media": media}))).collect::<std::collections::HashMap<_, _>>(), "activity": db.activity()?.into_iter().collect::<std::collections::HashMap<_, _>>(), "providers": providers, "models": db.models()?, "profiles": db.profiles()?,
                 "task_limit_usd": db.task_limit(), "idle_secs": db.idle_secs(),
                 "voice": voice::state(e)?, "emma": emma::state(db)?,
                 "vault": {"persistent": e.secrets.persistent(), "text": e.secrets.describe()},
@@ -68,6 +68,8 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
         "plugin_set_enabled" => json!(plugins::set_enabled(&e.plugins_dir, s(a, "id")?, a["enabled"].as_bool().unwrap_or(true))?),
         "plugin_set_settings" => json!(plugins::set_settings(&e.plugins_dir, s(a, "id")?, &a["settings"])?),
         "plugin_bridge" => plugins::bridge(&e.plugins_dir, s(a, "id")?, s(a, "method")?, &a["params"])?,
+        "plugin_export" => plugins::package(&e.plugins_dir, s(a, "id")?)?,
+        "plugin_import" => json!(plugins::import_package(&e.plugins_dir, &a["package"])?),
         "git_state" => {
             let pid = s(a, "project_id")?;
             let mut state = e.git(pid, git::state)?;

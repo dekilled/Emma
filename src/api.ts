@@ -29,7 +29,7 @@ export type Voice = {
   now: { hear: string; speak: string; voice: string }; can_hear: boolean; can_speak: boolean;
 };
 export type Boot = {
-  projects: Project[]; activity: Record<string, string>; providers: Provider[]; models: Model[]; profiles: Profile[];
+  projects: Project[]; activity: Record<string, string>; stats: Record<string, { messages: number; media: number }>; providers: Provider[]; models: Model[]; profiles: Profile[];
   /** Personalidade única, com o modelo e o esforço que valem para toda especialidade que não escolher os seus. */
   emma: { personality: string; model_id: string; effort: string };
   voice: Voice; task_limit_usd: number; idle_secs: number; vault: { persistent: boolean; text: string };
@@ -58,7 +58,7 @@ type Bridge = {
 };
 
 /** Versão desta compilação. Anda junto com package.json, Cargo.toml e tauri.conf.json. */
-export const APP_VERSION = "0.4.0";
+export const APP_VERSION = "0.5.0";
 
 export type UpdateEvent =
   | { type: "checked"; available: boolean; version: string; versionCode: number; notes: string; published_at: string }

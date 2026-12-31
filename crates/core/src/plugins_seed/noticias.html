@@ -1,37 +1,62 @@
-<main>
-  <h1>📰 Notícias</h1>
-  <p class="dim" id="feed"></p>
-  <button id="reload">Atualizar</button>
-  <ul id="list"></ul>
-  <p id="status" class="dim">Buscando…</p>
+<main class="screen">
+  <header class="hero">
+    <span class="hero-icon" aria-hidden>📰</span>
+    <div><h1>Notícias</h1><p class="dim" id="feed">Buscando as manchetes…</p></div>
+    <button id="reload" class="quiet hero-action">Atualizar</button>
+  </header>
+  <p id="status" class="dim" role="status"></p>
+  <section id="groups" aria-live="polite"></section>
+  <div id="empty" class="empty" hidden>
+    <span class="empty-icon" aria-hidden>🌙</span><b>Nada por aqui ainda</b>
+    <p class="dim">Confira a URL do feed em Plug-ins &gt; Notícias &gt; Configurar.</p>
+  </div>
 </main>
 <script>
+const $ = (id) => document.getElementById(id);
+function sourceOf(url, doc) {
+  const channel = doc.querySelector("channel > title")?.textContent?.trim();
+  if (channel) return channel;
+  try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return "Feed"; }
+}
+function when(date) {
+  const mins = Math.round((new Date() - date) / 6e4);
+  if (isNaN(mins)) return "";
+  if (mins < 1) return "agora";
+  if (mins < 60) return `há ${mins} min`;
+  if (mins < 1440) return `há ${Math.round(mins/60)} h`;
+  return date.toLocaleDateString("pt-BR", { day: "numeric", month: "short" });
+}
 async function load() {
-  const status = document.getElementById("status");
-  const settings = await Lumna.settings();
-  document.getElementById("feed").textContent = settings.feed_url || "";
+  const status = $("status");
   status.textContent = "Buscando…";
   try {
+    const settings = await Lumna.settings();
     const { status: code, body } = await Lumna.http(settings.feed_url);
     if (code !== 200) throw new Error("O feed respondeu " + code);
     const doc = new DOMParser().parseFromString(body, "text/xml");
+    const source = sourceOf(settings.feed_url, doc);
+    $("feed").textContent = `${source} · atualizado ${new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
     const items = [...doc.querySelectorAll("item")].slice(0, 30);
-    const list = document.getElementById("list");
-    list.innerHTML = "";
+    const root = $("groups"); root.innerHTML = "";
+    const ul = document.createElement("ul"); ul.className = "rows news";
     for (const item of items) {
-      const li = document.createElement("li");
-      const title = item.querySelector("title")?.textContent || "(sem título)";
-      const date = item.querySelector("pubDate")?.textContent || "";
-      li.innerHTML = `<span class="grow"><b></b><small></small></span>`;
+      const title = item.querySelector("title")?.textContent?.trim() || "(sem título)";
+      const date = new Date(item.querySelector("pubDate")?.textContent || "");
+      const desc = (item.querySelector("description")?.textContent || "").replace(/<[^>]*>/g, "").trim();
+      const li = document.createElement("li"); li.className = "row news-row";
+      li.innerHTML = `<span class="grow"><small class="kicker"></small><b></b><small class="desc"></small></span>`;
+      li.querySelector(".kicker").textContent = `${source}${isNaN(date) ? "" : " · " + when(date)}`;
       li.querySelector("b").textContent = title;
-      li.querySelector("small").textContent = date ? new Date(date).toLocaleString("pt-BR") : "";
-      list.append(li);
+      li.querySelector(".desc").textContent = desc.length > 160 ? desc.slice(0, 160) + "…" : desc;
+      ul.append(li);
     }
-    status.textContent = items.length ? "" : "O feed veio sem itens.";
+    root.append(ul);
+    $("empty").hidden = items.length > 0;
+    status.textContent = "";
   } catch (e) {
-    status.textContent = "Não consegui buscar: " + e.message + ". Confira a URL em Personalização > Plug-ins > Notícias.";
+    status.textContent = "Não consegui buscar: " + e.message + ". Confira a URL em Plug-ins > Notícias > Configurar.";
   }
 }
-document.getElementById("reload").onclick = load;
+$("reload").onclick = load;
 load();
 </script>

@@ -354,6 +354,15 @@ impl Db {
     pub fn activity(&self) -> Result<Vec<(String, String)>> {
         self.many("SELECT project_id,MAX(created_at) FROM tasks WHERE deleted_at IS NULL GROUP BY project_id", [], |r| Ok((r.get(0)?, r.get(1)?)))
     }
+    /// Contagens reais por projeto para os filtros do Retomar: mensagens e anexos citados nelas.
+    pub fn project_stats(&self) -> Result<Vec<(String, i64, i64)>> {
+        self.many(
+            "SELECT c.project_id,COUNT(m.id),COALESCE(SUM((LENGTH(m.text)-LENGTH(REPLACE(m.text,'[Anexo: ','')))/8),0)
+             FROM conversations c LEFT JOIN messages m ON m.conversation_id=c.id AND m.deleted_at IS NULL
+             WHERE c.deleted_at IS NULL GROUP BY c.project_id",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+    }
     pub fn conversations(&self, project_id: &str) -> Result<Vec<Conversation>> {
         self.many(
             "SELECT * FROM conversations WHERE project_id=?1 AND deleted_at IS NULL ORDER BY updated_at DESC",
