@@ -75,7 +75,7 @@ A chave vai para o cofre do sistema. O app não copia o arquivo, e esconde do mo
 
 ## Instalar
 
-Os instaladores saem em Actions, na execução mais recente de "Testes e instaladores", em Artifacts.
+No Android, o caminho normal é o próprio app: em Configurações, Atualizações, ele verifica a última versão publicada, baixa conferindo o SHA-256 e abre o instalador. As versões publicadas ficam nas releases do repositório, com o `Lumna-arm64.apk` e o `update.json` que o app lê. Os instaladores de teste continuam saindo em Actions, na execução mais recente de "Testes e instaladores", em Artifacts.
 
 | Sistema | Arquivo |
 |---|---|
@@ -85,7 +85,14 @@ Os instaladores saem em Actions, na execução mais recente de "Testes e instala
 | Fedora | `.rpm` |
 | Arch, x86_64 e arm64 | `PKGBUILD` e `.tar.gz` juntos na mesma pasta, depois `makepkg -si` |
 
-Para o APK novo atualizar o anterior, ele precisa ter sempre a mesma assinatura. Crie uma chave com `keytool`, guarde uma cópia e cadastre nos segredos do repositório `ANDROID_KEYSTORE_B64` (o arquivo em base64) e `ANDROID_KEYSTORE_PASS`. Sem isso, o APK sai como `Lumna-teste` e exige desinstalar o anterior. Com o acesso aos arquivos liberado, isso não apaga os projetos.
+Para o APK novo atualizar o anterior, ele precisa ter sempre a mesma assinatura. A chave fixa fica nos segredos do repositório `ANDROID_KEYSTORE_B64` (o arquivo em base64) e `ANDROID_KEYSTORE_PASS`, com uma cópia guardada fora do GitHub: se ela se perder, nenhum APK novo atualiza o instalado. Sem os segredos, o APK de teste sai como `Lumna-teste` e exige desinstalar o anterior; a publicação de versão, essa sim, para e não publica nada. Com o acesso aos arquivos liberado, desinstalar não apaga os projetos.
+
+## Lançar uma versão
+
+1. Suba a versão em `src-tauri/tauri.conf.json`, `package.json`, `Cargo.toml` e `APP_VERSION` em `src/api.ts` (o `versionCode` do Android sai da versão, então ele sempre cresce junto).
+2. Junte a mudança na branch ativa.
+3. Marque a tag da versão e envie: `git tag v0.3.0 && git push origin v0.3.0`. Também dá para disparar o workflow "Publicar versão" na mão, escrevendo as notas que aparecem no app.
+4. O workflow confere que a tag bate com a versão, exige a chave fixa, assina o APK, gera o `update.json` com versão, `versionCode` lido do próprio APK e SHA-256, e publica a release. Quem já tem o app recebe a novidade em Configurações, Atualizações.
 
 ## Desenvolver
 
