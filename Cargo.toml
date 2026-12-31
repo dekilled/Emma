@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "src-tauri"]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2021"
+
+[profile.release]
+strip = true
+lto = "thin"
+
+[profile.dev.package."*"]
+debug = false

@@ -1,0 +1,31 @@
+[package]
+name = "lumna-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anthropic = { version = "0.5", features = ["reqwest-0_13"] }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+futures-util = "0.3"
+git2 = { version = "0.22.0", default-features = false, features = ["https"] }
+libgit2-sys = { version = "0.19.0", default-features = false, features = ["https"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "http2", "multipart"] }
+roxmltree = "0.21.3"
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+tokio-util = "0.7"
+uuid = { version = "1", features = ["v7"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# No Android não há OpenSSL do sistema; nos outros sistemas o TLS nativo dispensa compilar um.
+git2 = { version = "0.22.0", default-features = false, features = ["vendored-openssl"] }
+libgit2-sys = { version = "0.19.0", default-features = false, features = ["vendored-openssl"] }
+webpki-root-certs = "1"
+
+[dev-dependencies]
+tempfile = "3"

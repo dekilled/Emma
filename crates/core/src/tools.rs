@@ -1,0 +1,541 @@
+//! Ferramentas da Emma. São as mesmas em todos os perfis: nenhum perfil fica sem poder agir.
+
+use crate::db::{new_id, Db};
+use crate::model::*;
+use crate::{err, files, keys, media, memory, mirror, Result};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::path::Path;
+
+const READ_CHARS: usize = 60_000;
+
+pub struct ToolDef {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub schema: Value,
+}
+
+/// Na conversa ela lê, anota e dispara trabalhos; quem grava arquivos é o trabalho em segundo plano.
+/// `skills` são as especialidades que ela pode dar a um trabalho quando a escolha é automática.
+pub fn defs(front: bool, area: &str, closed: bool, skills: &[String]) -> Vec<ToolDef> {
+    let mut all = base_defs();
+    // De workspace fechado e do Code nada vai para a memória geral.
+    all.retain(|t| (t.name != "remember" || !(closed || area == "code")) && (t.name != "look_workspace" || area == "chat"));
+    if !front {
+        return all;
+    }
+    all.retain(|t| !is_write(t.name));
+    let s = |d: &str| json!({"type": "string", "description": d});
+    let say = s("O que ele lê agora no chat, no seu jeito de falar, em uma a três frases: reaja ao que ele disse, conte como entendeu e o que começou. Não diga que já está pronto");
+    all.push(ToolDef {
+        name: "start_work",
+        description: "Começa um trabalho em segundo plano e libera a conversa na hora. É a única forma de criar ou mudar arquivos. O trabalho enxerga esta conversa, a memória, as fichas e os arquivos, e avisa no chat quando terminar.",
+        schema: json!({"type": "object", "properties": {
+            "say": say,
+            "title": s("Nome curto do trabalho, por exemplo: Escrever o capítulo 2"),
+            "brief": s("O pedido completo, com tudo que ele quer, o que foi combinado e o resultado esperado"),
+            "expected_files": {"type": "array", "items": {"type": "string"}, "description": "Arquivos relativos que este trabalho precisa criar ou atualizar para estar pronto, quando já der para saber. Exemplo: historia/capitulo-01.md, historia/biblia-do-mundo.md, historia/status-do-projeto.md. O app confere cada um no disco antes de aceitar o aviso de pronto"}
+        }, "required": ["say", "title", "brief"], "additionalProperties": false}),
+    });
+    if let (false, Some(start)) = (skills.is_empty(), all.last_mut()) {
+        start.schema["properties"]["specialty"] = json!({"type": "string", "enum": skills, "description": "Especialidade que combina com este trabalho. Escolha você, pelo que ele é"});
+    }
+    all.push(ToolDef {
+        name: "adjust_work",
+        description: "Manda um recado para um trabalho em segundo plano que ainda está rodando, quando ele muda ou completa o pedido.",
+        schema: json!({"type": "object", "properties": {
+            "say": s("O que ele lê agora no chat, em uma ou duas frases"),
+            "work": s("Código do trabalho, como aparece no contexto"),
+            "note": s("O que muda")
+        }, "required": ["say", "work", "note"], "additionalProperties": false}),
+    });
+    if area == "chat" {
+        all.push(ToolDef {
+            name: "send_to_code",
+            description: "Manda um prompt para um workspace e o trabalho começa lá, numa conversa nova: no Code se o workspace é do Code, em Projetos se é de Projetos. Só quando ele pedir ou concordar.",
+            schema: json!({"type": "object", "properties": {
+                "say": s("O que ele lê agora no chat: o que você mandou e para onde, em uma a três frases"),
+                "workspace": s("Nome do workspace, como aparece no contexto"),
+                "prompt": s("O pedido completo, com contexto, objetivo, arquivos envolvidos, limites e como saber que ficou pronto. Quem recebe não vê esta conversa"),
+                "code": {"type": "boolean", "description": "true só quando ele disser que é para ir ao Code: um workspace de Projetos passa a ser do Code"}
+            }, "required": ["say", "workspace", "prompt"], "additionalProperties": false}),
+        });
+        all.push(ToolDef {
+            name: "make_workspace",
+            description: "Transforma esta conversa em um workspace próprio, com tudo que já tem: arquivos, memória, fichas e a própria conversa. A tela dele muda para lá sozinha. Chame assim que ele pedir ou topar.",
+            schema: json!({"type": "object", "properties": {
+                "say": s("O que ele lê agora no chat, em uma a três frases"),
+                "name": s("Nome curto do workspace, tirado da ideia ou escolhido por ele"),
+                "instructions": s("A ideia e os combinados que valem para o workspace inteiro, completos. Entram em todas as conversas dele"),
+                "code": {"type": "boolean", "description": "true só quando ele disser que é para ser um projeto do Code. Sem isso, nasce em Projetos"}
+            }, "required": ["say", "name", "instructions"], "additionalProperties": false}),
+        });
+    }
+    for (name, description) in [
+        ("pause_work", "Pausa um trabalho rodando ou tira um da fila, quando ele pede para pausar ou segurar. O que já foi gravado fica, e dá para retomar."),
+        ("resume_work", "Retoma um trabalho pausado, interrompido ou que falhou, do ponto em que parou."),
+    ] {
+        all.push(ToolDef {
+            name,
+            description,
+            schema: json!({"type": "object", "properties": {
+                "say": s("O que ele lê agora no chat, em uma ou duas frases"),
+                "work": s("Código do trabalho, como aparece no contexto")
+            }, "required": ["say", "work"], "additionalProperties": false}),
+        });
+    }
+    all
+}
+
+/// Ferramentas que só existem na conversa: elas mandam nos trabalhos.
+pub fn manages(tool: &str) -> bool {
+    matches!(tool, "start_work" | "adjust_work" | "pause_work" | "resume_work" | "send_to_code" | "make_workspace")
+}
+
+fn base_defs() -> Vec<ToolDef> {
+    let s = |d: &str| json!({"type": "string", "description": d});
+    let list = |d: &str| json!({"type": "array", "items": {"type": "string"}, "description": d});
+    let obj = |props: Value, req: Value| json!({"type": "object", "properties": props, "required": req, "additionalProperties": false});
+    vec![
+        ToolDef {
+            name: "list_files",
+            description: "Lista os arquivos do projeto com o tamanho de cada um.",
+            schema: obj(json!({}), json!([])),
+        },
+        ToolDef {
+            name: "read_file",
+            description: "Lê um arquivo de texto do projeto, ou mostra uma imagem ou um PDF. Leia antes de continuar, revisar ou depender de um arquivo que não esteja no contexto.",
+            schema: obj(json!({"path": s("Caminho relativo à pasta do projeto"), "offset": {"type": "integer", "description": "Caractere inicial, para continuar um arquivo longo"}}), json!(["path"])),
+        },
+        ToolDef {
+            name: "write_file",
+            description: "Grava um arquivo no projeto. É a única forma de um arquivo existir: texto escrito no chat não é salvo. Mande o conteúdo completo e desenvolvido, nunca um resumo no lugar dele. Para textos muito longos, crie o arquivo e continue com mode \"append\".",
+            schema: obj(json!({
+                "path": s("Caminho relativo, com pastas se fizer sentido, por exemplo capitulos/01.md"),
+                "content": s("Conteúdo completo"),
+                "mode": {"type": "string", "enum": ["write", "append"], "description": "write cria ou substitui; append acrescenta no fim. Padrão: write"},
+                "base": {"type": "boolean", "description": "true se for um arquivo que guia os outros (bíblia da história, regras, planejamento, arquitetura). Ele passa a acompanhar todas as tarefas."}
+            }), json!(["path", "content"])),
+        },
+        ToolDef {
+            name: "edit_file",
+            description: "Troca um trecho exato de um arquivo existente. O trecho precisa aparecer uma única vez.",
+            schema: obj(json!({"path": s("Caminho relativo"), "old_text": s("Trecho exato atual"), "new_text": s("Trecho novo")}), json!(["path", "old_text", "new_text"])),
+        },
+        ToolDef {
+            name: "copy_file",
+            description: "Copia um arquivo do projeto para outro lugar dele, sem abrir. Serve para levar um anexo, como uma imagem, para dentro da pasta do app.",
+            schema: obj(json!({"from": s("Caminho relativo atual"), "to": s("Caminho relativo da cópia, com nome e extensão")}), json!(["from", "to"])),
+        },
+        ToolDef {
+            name: "update_memory",
+            description: "Atualiza a memória do projeto: é o que permite saber onde paramos depois de fechar o app. Chame sempre que o trabalho avançar ou um combinado mudar. Mande só os campos que mudaram.",
+            schema: obj(json!({
+                "status": s("Situação atual do projeto, em poucas frases"),
+                "where_stopped": s("Onde paramos exatamente e qual é o próximo passo"),
+                "work_instructions": s("Combinados permanentes de como trabalhar neste projeto. Substitui o texto atual inteiro"),
+                "done": list("Itens concluídos agora. Se o item já estava pendente, repita o texto igual"),
+                "pending": list("Itens novos que ainda faltam")
+            }), json!([])),
+        },
+        ToolDef {
+            name: "save_records",
+            description: "Cria ou atualiza fichas na base de dados do projeto: personagens, lugares, objetos, regras do mundo, linha do tempo, decisões técnicas. Uma ficha com a mesma história, tipo e nome é substituída, então mande o conteúdo inteiro.",
+            schema: obj(json!({"records": {"type": "array", "items": obj(json!({
+                "story": s("Nome da história a que a ficha pertence, escrito igual nas outras fichas dela. Texto vazio só quando vale para o projeto inteiro"),
+                "kind": s("Tipo, por exemplo personagem, lugar, regra, evento, decisao"),
+                "name": s("Nome"),
+                "content": s("Conteúdo completo da ficha")
+            }), json!(["story", "kind", "name", "content"]))}}), json!(["records"])),
+        },
+        ToolDef {
+            name: "read_records",
+            description: "Lê fichas inteiras da base de dados pelo nome, tipo ou história.",
+            schema: obj(json!({"query": s("Parte do nome, do tipo ou da história")}), json!(["query"])),
+        },
+        ToolDef {
+            name: "search_memory",
+            description: "Procura em todas as conversas, memórias e fichas dos outros workspaces. Use quando ele citar algo que não está no contexto, antes de dizer que não lembra.",
+            schema: obj(json!({"query": s("Palavras-chave")}), json!(["query"])),
+        },
+        ToolDef {
+            name: "remember",
+            description: "Guarda na memória geral, que vale em todas as conversas, ou esquece algo de lá.",
+            schema: obj(json!({"add": list("Fatos curtos e completos, um por item"), "forget": list("Itens a esquecer, com o texto igual ao guardado")}), json!([])),
+        },
+        ToolDef {
+            name: "look_workspace",
+            description: "Analisa um workspace sem mudar nada: sem path, mostra memória, fichas e lista de arquivos; com path, lê o arquivo.",
+            schema: obj(json!({"workspace": s("Nome do workspace"), "path": s("Arquivo a ler, relativo ao workspace"), "offset": {"type": "integer", "description": "Caractere inicial, para continuar um arquivo longo"}}), json!(["workspace"])),
+        },
+    ]
+}
+
+pub fn is_write(tool: &str) -> bool {
+    matches!(tool, "write_file" | "edit_file" | "copy_file")
+}
+pub fn changes_something(tool: &str) -> bool {
+    is_write(tool) || matches!(tool, "update_memory" | "save_records" | "remember")
+}
+
+pub fn changed(actions: &[Action]) -> bool {
+    actions.iter().any(|a| a.ok && changes_something(&a.tool))
+}
+
+pub struct Env<'a> {
+    pub db: &'a Db,
+    pub project_id: &'a str,
+    pub conversation_id: &'a str,
+    /// Memória em que esta área escreve.
+    pub memory: &'a str,
+    pub root: &'a Path,
+    /// Arquivos-base que não couberam no contexto e ainda não foram lidos nesta tarefa.
+    pub unread_base: &'a mut BTreeSet<String>,
+}
+
+pub struct Outcome {
+    pub target: String,
+    pub detail: String,
+    /// Texto devolvido ao modelo.
+    pub content: String,
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(v: &Value) -> Result<T> {
+    serde_json::from_value(v.clone()).map_err(|e| crate::Error(format!("Parâmetros inválidos: {e}")))
+}
+
+pub fn target_of(input: &Value) -> String {
+    input.get("path").or_else(|| input.get("to")).or_else(|| input.get("query")).or_else(|| input.get("workspace")).and_then(Value::as_str).unwrap_or("").to_string()
+}
+
+pub fn run(env: &mut Env, call: &Call) -> Result<Outcome> {
+    match call.name.as_str() {
+        "list_files" => {
+            let mut l = files::list(env.root)?;
+            l.retain(|f| !mirror::is_mirror(&f.path));
+            let text = if l.is_empty() {
+                "A pasta do projeto está vazia.".into()
+            } else {
+                l.iter().map(|f| format!("{} ({} bytes)", f.path, f.size)).collect::<Vec<_>>().join("\n")
+            };
+            Ok(Outcome { target: String::new(), detail: format!("{} arquivos", l.len()), content: text })
+        }
+        "read_file" => {
+            #[derive(Deserialize)]
+            struct In {
+                path: String,
+                #[serde(default)]
+                offset: usize,
+            }
+            let i: In = parse(&call.input)?;
+            if media::is(env.root, &i.path) {
+                // O motor junta a imagem a esta resposta.
+                return Ok(Outcome { content: format!("{} está logo abaixo.", i.path), detail: "aberto para ver".into(), target: i.path });
+            }
+            let text = files::read_text(env.root, &i.path)?;
+            if keys::holds_key(&text) {
+                env.unread_base.remove(&norm(&i.path));
+                return err("Este arquivo guarda chaves de API, então o app não mostra o conteúdo. Avise que ele deve ficar fora da pasta do projeto.");
+            }
+            let total = text.chars().count();
+            let part: String = text.chars().skip(i.offset).take(READ_CHARS).collect();
+            let end = i.offset + part.chars().count();
+            let mut content = part;
+            if end < total {
+                content.push_str(&format!("\n\n[Mostrados os caracteres {} a {end} de {total}. Continue com offset {end}.]", i.offset));
+            } else {
+                env.unread_base.remove(&norm(&i.path));
+            }
+            Ok(Outcome { target: i.path, detail: format!("{total} caracteres"), content })
+        }
+        "write_file" => {
+            #[derive(Deserialize)]
+            struct In {
+                path: String,
+                content: String,
+                #[serde(default)]
+                mode: Option<String>,
+                #[serde(default)]
+                base: Option<bool>,
+            }
+            let i: In = parse(&call.input)?;
+            not_mirror(&i.path)?;
+            must_read_base(env, &i.path)?;
+            if i.content.trim().is_empty() {
+                return err("O conteúdo veio vazio. Nada foi gravado.");
+            }
+            let append = i.mode.as_deref() == Some("append");
+            let existed = files::resolve(env.root, &i.path)?.is_file();
+            let full = if append && existed {
+                let mut old = files::read_text(env.root, &i.path)?;
+                old.push_str(&i.content);
+                old
+            } else {
+                i.content
+            };
+            let n = files::write_bytes(env.root, &i.path, full.as_bytes())?;
+            if let Some(b) = i.base {
+                env.db.set_base_file(env.project_id, &norm(&i.path), b)?;
+            }
+            let words = full.split_whitespace().count();
+            let what = match (existed, append) {
+                (true, true) => "Acrescentado",
+                (true, false) => "Substituído",
+                _ => "Criado",
+            };
+            let detail = format!("{what}: {words} palavras, {n} bytes, conferido no disco");
+            Ok(Outcome { content: format!("{}: {detail}", i.path), target: i.path, detail })
+        }
+        "edit_file" => {
+            #[derive(Deserialize)]
+            struct In {
+                path: String,
+                old_text: String,
+                new_text: String,
+            }
+            let i: In = parse(&call.input)?;
+            not_mirror(&i.path)?;
+            must_read_base(env, &i.path)?;
+            let text = files::read_text(env.root, &i.path)?;
+            let hits = if i.old_text.is_empty() { 0 } else { text.matches(&i.old_text).count() };
+            if hits != 1 {
+                return err(format!("O trecho aparece {hits} vezes em \"{}\". Precisa aparecer exatamente uma. Nada foi alterado.", i.path));
+            }
+            let n = files::write_bytes(env.root, &i.path, text.replacen(&i.old_text, &i.new_text, 1).as_bytes())?;
+            let detail = format!("Editado: {n} bytes, conferido no disco");
+            Ok(Outcome { content: format!("{}: {detail}", i.path), target: i.path, detail })
+        }
+        "copy_file" => {
+            #[derive(Deserialize)]
+            struct In {
+                from: String,
+                to: String,
+            }
+            let i: In = parse(&call.input)?;
+            not_mirror(&i.to)?;
+            must_read_base(env, &i.to)?;
+            let n = media::copy(env.root, &i.from, &i.to)?;
+            let detail = format!("Copiado de {}: {n} bytes, conferido no disco", i.from);
+            Ok(Outcome { content: format!("{}: {detail}", i.to), target: i.to, detail })
+        }
+        "update_memory" => {
+            #[derive(Deserialize)]
+            struct In {
+                status: Option<String>,
+                where_stopped: Option<String>,
+                work_instructions: Option<String>,
+                #[serde(default)]
+                done: Vec<String>,
+                #[serde(default)]
+                pending: Vec<String>,
+            }
+            let i: In = parse(&call.input)?;
+            let mut parts = vec![];
+            let mut m = env.db.memory(env.memory)?;
+            let mut touched = false;
+            for (name, new, slot) in [
+                ("status", i.status, &mut m.status),
+                ("onde paramos", i.where_stopped, &mut m.where_stopped),
+                ("instruções de trabalho", i.work_instructions, &mut m.work_instructions),
+            ] {
+                if let Some(v) = new.filter(|v| !v.trim().is_empty()) {
+                    *slot = v;
+                    parts.push(name.to_string());
+                    touched = true;
+                }
+            }
+            if touched {
+                env.db.save_memory(env.memory, &m)?;
+            }
+            let items = env.db.memory_items(env.memory)?;
+            for (list, done) in [(&i.done, true), (&i.pending, false)] {
+                for text in list.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
+                    let id = items.iter().find(|x| x.text.eq_ignore_ascii_case(text)).map(|x| x.id.clone());
+                    env.db.save_memory_item(&MemoryItem {
+                        id: id.unwrap_or_else(new_id),
+                        project_id: env.memory.into(),
+                        text: text.into(),
+                        done,
+                    })?;
+                }
+            }
+            if !i.done.is_empty() {
+                parts.push(format!("{} feito(s)", i.done.len()));
+            }
+            if !i.pending.is_empty() {
+                parts.push(format!("{} pendente(s)", i.pending.len()));
+            }
+            if parts.is_empty() {
+                return err("Nenhum campo foi enviado. A memória não mudou.");
+            }
+            let detail = parts.join(", ");
+            Ok(Outcome { target: "Memória".into(), content: format!("Memória atualizada: {detail}"), detail })
+        }
+        "save_records" => {
+            #[derive(Deserialize)]
+            struct R {
+                #[serde(default)]
+                story: String,
+                kind: String,
+                name: String,
+                content: String,
+            }
+            #[derive(Deserialize)]
+            struct In {
+                records: Vec<R>,
+            }
+            let i: In = parse(&call.input)?;
+            if i.records.is_empty() || i.records.iter().any(|r| r.name.trim().is_empty() || r.content.trim().is_empty()) {
+                return err("Toda ficha precisa de nome e conteúdo. Nada foi gravado.");
+            }
+            let old = env.db.records(env.project_id)?;
+            let mut names = vec![];
+            for r in i.records {
+                let id = old
+                    .iter()
+                    .find(|o| o.story.to_lowercase() == r.story.trim().to_lowercase() && o.kind.to_lowercase() == r.kind.to_lowercase() && o.name.to_lowercase() == r.name.to_lowercase())
+                    .map(|o| o.id.clone())
+                    .unwrap_or_else(new_id);
+                names.push(r.name.clone());
+                env.db.save_record(&Record { id, project_id: env.project_id.into(), story: r.story.trim().into(), kind: r.kind, name: r.name, content: r.content })?;
+            }
+            let detail = names.join(", ");
+            Ok(Outcome { target: "Fichas".into(), content: format!("Fichas gravadas: {detail}"), detail })
+        }
+        "read_records" => {
+            #[derive(Deserialize)]
+            struct In {
+                query: String,
+            }
+            let i: In = parse(&call.input)?;
+            let q = i.query.to_lowercase();
+            let hits: Vec<_> = env
+                .db
+                .records(env.project_id)?
+                .into_iter()
+                .filter(|r| r.name.to_lowercase().contains(&q) || r.kind.to_lowercase().contains(&q) || r.story.to_lowercase().contains(&q))
+                .collect();
+            let content = if hits.is_empty() {
+                "Nenhuma ficha encontrada.".into()
+            } else {
+                hits.iter().map(|r| format!("## {} ({}{})\n{}", r.name, r.kind, if r.story.is_empty() { String::new() } else { format!(", história: {}", r.story) }, r.content)).collect::<Vec<_>>().join("\n\n")
+            };
+            Ok(Outcome { target: i.query, detail: format!("{} fichas", hits.len()), content })
+        }
+        "search_memory" => {
+            let q = call.input["query"].as_str().unwrap_or("");
+            let (n, content) = memory::search(env.db, q, env.conversation_id)?;
+            Ok(Outcome { target: q.into(), detail: format!("{n} achados"), content })
+        }
+        "remember" => {
+            #[derive(Deserialize)]
+            struct In {
+                #[serde(default)]
+                add: Vec<String>,
+                #[serde(default)]
+                forget: Vec<String>,
+            }
+            let i: In = parse(&call.input)?;
+            if env.db.project(env.project_id)?.closed {
+                return err("Esta conversa leu um workspace fechado, então nada dela vai para a memória geral.");
+            }
+            if i.add.iter().any(|t| keys::holds_key(t)) {
+                return err("Chave de API não vai para a memória. Ela é cadastrada em Configurações.");
+            }
+            let (n, gone) = memory::remember(env.db, &i.add, &i.forget)?;
+            if n + gone == 0 {
+                return err("Nada mudou na memória geral: o item já existia ou não foi encontrado.");
+            }
+            let mut parts = vec![];
+            if n > 0 { parts.push(format!("guardou: {}", i.add.join("; "))) }
+            if gone > 0 { parts.push(format!("esqueceu {gone}")) }
+            let detail = parts.join(", ");
+            Ok(Outcome { target: "Memória geral".into(), content: format!("Memória geral: {detail}"), detail })
+        }
+        "look_workspace" => {
+            #[derive(Deserialize)]
+            struct In {
+                workspace: String,
+                path: Option<String>,
+                #[serde(default)]
+                offset: usize,
+            }
+            let i: In = parse(&call.input)?;
+            let p = workspace(env.db, &i.workspace)?;
+            if p.closed {
+                let name = p.name.to_lowercase();
+                if !env.db.messages(env.conversation_id)?.iter().any(|m| m.role == "user" && m.text.to_lowercase().contains(&name)) {
+                    return err(format!("O workspace \"{}\" tem a memória fechada e ele não pediu para abrir. Só leia se ele citar esse nome.", p.name));
+                }
+                // O que for lido fica nesta conversa: ela também se fecha, e a busca e a memória geral não a alcançam.
+                env.db.set_closed(env.project_id, true)?;
+            }
+            let root = std::path::PathBuf::from(&p.folder);
+            if !root.is_dir() {
+                return err(format!("A pasta de \"{}\" não foi encontrada.", p.name));
+            }
+            if let Some(path) = i.path.filter(|p| !p.trim().is_empty()) {
+                let text = files::read_text(&root, &path)?;
+                if keys::holds_key(&text) {
+                    return err("Este arquivo guarda chaves de API, então o app não mostra o conteúdo.");
+                }
+                let total = text.chars().count();
+                let mut content: String = text.chars().skip(i.offset).take(READ_CHARS).collect();
+                let end = i.offset + content.chars().count();
+                if end < total {
+                    content.push_str(&format!("\n\n[Mostrados os caracteres {} a {end} de {total}. Continue com offset {end}.]", i.offset));
+                }
+                return Ok(Outcome { target: format!("{}/{path}", p.name), detail: format!("{total} caracteres"), content });
+            }
+            let m = env.db.memory(&p.id)?;
+            let mut c = format!("Status: {}\nOnde paramos: {}\nInstruções: {}\n", m.status, m.where_stopped, m.work_instructions);
+            for x in env.db.memory_items(&p.id)? {
+                c.push_str(&format!("- [{}] {}\n", if x.done { "feito" } else { "pendente" }, x.text));
+            }
+            let code = memory::code_summary(env.db, &p.id)?;
+            if !code.is_empty() {
+                c.push_str(&format!("No Code: {code}\n"));
+            }
+            for r in env.db.records(&p.id)? {
+                c.push_str(&format!("Ficha {} ({}): {}\n", r.name, r.kind, memory::clip(&r.content, 300)));
+            }
+            let l: Vec<_> = files::list(&root)?.into_iter().filter(|f| !mirror::is_mirror(&f.path)).collect();
+            c.push_str("Arquivos:\n");
+            c.extend(l.iter().take(500).map(|f| format!("- {} ({} bytes)\n", f.path, f.size)));
+            Ok(Outcome { target: p.name, detail: format!("{} arquivos", l.len()), content: c })
+        }
+        other => err(format!("Ferramenta desconhecida: {other}")),
+    }
+}
+
+/// Workspace pelo nome. Conversa solta não é workspace.
+pub fn workspace(db: &Db, name: &str) -> Result<Project> {
+    let all: Vec<_> = db.projects()?.into_iter().filter(|p| p.kind != "chat").collect();
+    let want = name.trim().to_lowercase();
+    match all.iter().find(|p| p.name.to_lowercase() == want) {
+        Some(p) => Ok(p.clone()),
+        None => err(format!("Não existe o workspace \"{name}\". Os que existem: {}. Criar ou vincular é com ele, no menu de Projetos.",
+            all.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "))),
+    }
+}
+
+pub fn norm(path: &str) -> String {
+    path.trim().replace('\\', "/").trim_start_matches("./").to_string()
+}
+
+fn not_mirror(path: &str) -> Result<()> {
+    if mirror::is_mirror(path) {
+        return err("Este arquivo é escrito pelo app a partir do banco. Use save_records para as fichas e update_memory para a memória. Nada foi gravado.");
+    }
+    Ok(())
+}
+
+/// Emma antiga escrevia sem olhar os arquivos que guiam o projeto. Aqui o app não deixa.
+fn must_read_base(env: &Env, path: &str) -> Result<()> {
+    let missing: Vec<_> = env.unread_base.iter().filter(|p| **p != norm(path)).cloned().collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    err(format!("Antes de escrever, leia até o fim os arquivos-base que ainda não estão no contexto: {}. Nada foi gravado.", missing.join(", ")))
+}
