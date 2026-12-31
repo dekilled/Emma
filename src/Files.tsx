@@ -167,7 +167,7 @@ export default function Files({ project, data, reload, onError, onPreview }: Pro
   return (
     <>
       {picture && <ImageViewer project={project.id} path={picture} onClose={() => setPicture("")} onError={onError} />}
-      <div className="buttons start">
+      <div className="file-tools">
         <button onClick={() => setAsk({ title: "Nome da pasta", value: "", yes: "Criar pasta", run: (v) => api("file_mkdir", { path: join(dir, v) }) })}><FolderPlus /> Pasta</button>
         <button onClick={() => setAsk({ title: "Nome do arquivo", value: "novo.md", yes: "Criar arquivo", run: (v) => api("file_create", { path: join(dir, v) }).then(() => show(join(dir, v))) })}><FilePlus /> Arquivo</button>
         <button onClick={() => importar().catch(onError)}><FileUp /> Importar</button>
@@ -195,9 +195,9 @@ export default function Files({ project, data, reload, onError, onPreview }: Pro
           </li>
         ))}
       </ul>
-      {!folders.length && !files.length && <p className="dim">{dir ? "Pasta vazia." : "Nenhum arquivo ainda. Peça um para a Emma, crie ou importe."}</p>}
+      {!folders.length && !files.length && <div className="empty-note"><Folder /><b>{dir ? "Pasta vazia" : "Nenhum arquivo ainda"}</b>{!dir && <span>Peça um para a Emma, crie ou importe.</span>}</div>}
       {data.base_files.length > 0 && <p className="dim">A Emma consulta os arquivos fixados em toda tarefa.</p>}
-      <p className="dim path">{data.folder}</p>
+      <p className="dim path trunc" title={data.folder}>{data.folder}</p>
       {filesHidden() && <ShowFolder />}
 
       {file && (

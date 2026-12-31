@@ -52,7 +52,39 @@ export type LumnaEvent =
 export const call = <T = void>(cmd: string, args: object = {}) => invoke<T>("lumna", { cmd, args });
 export const onEvent = (f: (e: LumnaEvent) => void) => listen<LumnaEvent>("lumna", (e) => f(e.payload));
 
-type Bridge = { keepAlive(on: boolean): void; filesDir(): string; canAskFiles(): boolean; askFiles(): void };
+type Bridge = {
+  keepAlive(on: boolean): void; filesDir(): string; canAskFiles(): boolean; askFiles(): void;
+  appVersion?(): string; checkUpdate?(): void; downloadUpdate?(): void; installUpdate?(): void;
+};
+
+/** Versão desta compilação. Anda junto com package.json, Cargo.toml e tauri.conf.json. */
+export const APP_VERSION = "0.3.0";
+
+export type UpdateEvent =
+  | { type: "checked"; available: boolean; version: string; versionCode: number; notes: string; published_at: string }
+  | { type: "progress"; percent: number }
+  | { type: "ready"; version: string }
+  | { type: "permission" }
+  | { type: "error"; message: string };
+
+/** A atualização roda no lado Android da ponte; a tela só comanda e mostra o andamento. */
+export const canUpdate = () => !!bridge()?.checkUpdate;
+export function installedVersion(): { version: string; versionCode?: number } {
+  try {
+    const v = JSON.parse(bridge()?.appVersion?.() ?? "{}");
+    return { version: v.version || APP_VERSION, versionCode: v.versionCode };
+  } catch {
+    return { version: APP_VERSION };
+  }
+}
+export const checkUpdate = () => bridge()?.checkUpdate?.();
+export const downloadUpdate = () => bridge()?.downloadUpdate?.();
+export const installUpdate = () => bridge()?.installUpdate?.();
+export function onUpdate(f: (e: UpdateEvent) => void) {
+  const handler = (e: Event) => f((e as CustomEvent<UpdateEvent>).detail);
+  window.addEventListener("lumna-update", handler);
+  return () => window.removeEventListener("lumna-update", handler);
+}
 const bridge = () => (window as unknown as { LumnaAndroid?: Bridge }).LumnaAndroid;
 
 /** No Android, guarda os projetos em Documentos/Lumna assim que a pessoa permite. */

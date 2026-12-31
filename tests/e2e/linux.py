@@ -162,7 +162,7 @@ else:
     # Outra conversa do mesmo projeto, com nome próprio, para outra parte dele.
     n=js('return document.querySelectorAll(".side .row-wrap").length'); click(el('.top [aria-label="Nova conversa"]')); wait(f'document.querySelectorAll(".side .row-wrap").length=={n+1}&&!document.querySelector(".hers")')
     typ(el('.box textarea'),'faz um app contador verde'); click(el('.send')); wait('document.querySelector(".run-card")&&!document.querySelector(".working")')
-    click(el('.side .row[aria-current=true]~[aria-label^="Renomear"]')); clear(el('.confirm input')); typ(el('.confirm input'),'Backend'); btn('Salvar nome'); wait('document.querySelector(".title small")?.innerText=="Backend"'); time.sleep(.3); shot('16-conversas'); print('duas conversas no Code: ok')
+    click(el('.side .row[aria-current=true]~[aria-label^="Opções"]')); click(el('.side .row[aria-current=true]~[aria-label^="Renomear"]')); clear(el('.confirm input')); typ(el('.confirm input'),'Backend'); btn('Salvar nome'); wait('document.querySelector(".title small")?.innerText=="Backend"'); time.sleep(.3); shot('16-conversas'); print('duas conversas no Code: ok')
     click(el('[aria-label="Central"]')); wait('document.querySelector(".cards")'); time.sleep(.3); shot('16-central')
     btn('Biblioteca'); wait('document.querySelectorAll(".shelf li").length>=3'); time.sleep(.5); shot('17-biblioteca')
     btn('Imagens'); wait('document.querySelector(".shelf img")?.naturalWidth>0&&[...document.querySelectorAll(".thumb")].every(t=>t.dataset.kind=="imagem")'); time.sleep(.3); shot('17-imagens'); print('imagens na biblioteca: ok'); click(el('[aria-label="Voltar"]'))
