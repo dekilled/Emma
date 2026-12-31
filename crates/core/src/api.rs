@@ -28,7 +28,7 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
                 providers.push(v);
             }
             json!({
-                "projects": db.projects()?, "activity": db.activity()?.into_iter().collect::<std::collections::HashMap<_, _>>(), "providers": providers, "models": db.models()?, "profiles": db.profiles()?,
+                "projects": db.projects()?, "stats": db.project_stats()?.into_iter().map(|(id, messages, media)| (id, json!({"messages": messages, "media": media}))).collect::<std::collections::HashMap<_, _>>(), "activity": db.activity()?.into_iter().collect::<std::collections::HashMap<_, _>>(), "providers": providers, "models": db.models()?, "profiles": db.profiles()?,
                 "task_limit_usd": db.task_limit(), "idle_secs": db.idle_secs(),
                 "voice": voice::state(e)?, "emma": emma::state(db)?,
                 "vault": {"persistent": e.secrets.persistent(), "text": e.secrets.describe()},

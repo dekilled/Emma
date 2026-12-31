@@ -1,6 +1,6 @@
-import { AppWindow, ArrowLeft, Cable, Check, ChevronLeft, ChevronRight, Code, EllipsisVertical, File, FileText, Folder, Image, Images, LayoutGrid, Lightbulb, Lock, MessageCircle, Palette, Pencil, Play, Plus, Puzzle, Search, Settings as Gear } from "lucide-react";
+import { AppWindow, ArrowLeft, Cable, Check, ChevronLeft, ChevronRight, Code, EllipsisVertical, Expand, File, FileText, Folder, Image, Images, LayoutGrid, Lightbulb, Lock, MessageCircle, Palette, Pencil, Play, Plus, Puzzle, Search, Settings as Gear, X } from "lucide-react";
 import { ReactNode, useEffect, useRef, useState } from "react";
-import { call, LibraryItem, Plugin, Project } from "./api";
+import { Boot, call, LibraryItem, Plugin, Project } from "./api";
 import { usePlugins } from "./Plugins";
 import { Picture } from "./Files";
 import { Look, Wallpaper } from "./look";
@@ -28,34 +28,192 @@ export function Page({ title, onBack, onCentral, action, nav, children }: { titl
   );
 }
 
+
 type CentralCard = {
   id: string; name: string; icon: ReactNode; small?: string;
-  /** Plug-ins (a porta) e Conectores nunca apagam: um é a oficina, o outro ainda não existe. */
   locked?: boolean; off?: boolean; go?: () => void; toggle?: (on: boolean) => void;
 };
+type GridMode = "horizontal" | "vertical";
+type ResumeSort = "recentes" | "antigos" | "mensagens" | "midia-mais" | "midia-menos" | "artefatos";
+const PAGE_SIZE = 6;
+const stored = <T,>(key: string, fallback: T): T => { try { return JSON.parse(localStorage.getItem(key) ?? "") as T; } catch { return fallback; } };
+const keep = (key: string, value: unknown) => localStorage.setItem(key, JSON.stringify(value));
 
-/** A Central é a dashboard: funcionalidades e plug-ins no mesmo tabuleiro.
- *  Aceso abre; apagado fica visível e esmaecido, e só reacende no modo de edição (o lápis),
- *  onde também se reordena. A ordem e as funcionalidades apagadas moram no aparelho. */
-export function Central({ look, last, busy, onGo, onOpenPlugin, onResume, onError, nav }: {
-  look: Look; last?: { project: Project; at: string }; busy: boolean;
+/** Configuração modular da Central: cada módulo lê/grava só a sua parte, no aparelho. */
+function useCentralConfig() {
+  const [order, setOrder] = useState<string[]>(() => stored("central-order", []));
+  const [offFeatures, setOffFeatures] = useState<string[]>(() => stored("central-off", []));
+  const [mode, setModeState] = useState<GridMode>(() => stored("central-grid-mode", "horizontal"));
+  const [resumeFilter, setResumeFilterState] = useState<"semana" | "usados">(() => stored("central-resume-filter", "semana"));
+  return {
+    order, offFeatures, mode, resumeFilter,
+    saveOrder: (v: string[]) => { setOrder(v); keep("central-order", v); },
+    saveOff: (v: string[]) => { setOffFeatures(v); keep("central-off", v); },
+    setMode: (v: GridMode) => { setModeState(v); keep("central-grid-mode", v); },
+    setResumeFilter: (v: "semana" | "usados") => { setResumeFilterState(v); keep("central-resume-filter", v); },
+  };
+}
+
+/** Módulo da grade: páginas com snap, nos dois sentidos. Não empurra o Retomar. */
+function AppGrid({ cards, editing, mode, onMove }: { cards: CentralCard[]; editing: boolean; mode: GridMode; onMove: (id: string, by: number) => void }) {
+  const pages: CentralCard[][] = [];
+  for (let i = 0; i < cards.length; i += PAGE_SIZE) pages.push(cards.slice(i, i + PAGE_SIZE));
+  const [page, setPage] = useState(0);
+  const box = useRef<HTMLDivElement>(null);
+  const onScroll = () => {
+    const el = box.current; if (!el) return;
+    const size = mode === "horizontal" ? el.clientWidth : el.clientHeight;
+    const pos = mode === "horizontal" ? el.scrollLeft : el.scrollTop;
+    if (size) setPage(Math.min(pages.length - 1, Math.round(pos / size)));
+  };
+  const goPage = (i: number) => {
+    const el = box.current; if (!el) return;
+    el.scrollTo(mode === "horizontal" ? { left: i * el.clientWidth, behavior: "smooth" } : { top: i * el.clientHeight, behavior: "smooth" });
+  };
+  return (
+    <section className="grid-module" aria-label="Aplicativos e plug-ins">
+      <div ref={box} className="app-grid" data-mode={mode} onScroll={onScroll}>
+        {pages.map((items, pi) => (
+          <div key={pi} className="grid-page cards" data-editing={editing}>
+            {items.map((c) => (
+              <div key={c.id} className="central-card" data-off={!!c.off}>
+                <button className="central-open" aria-disabled={!editing && !!c.off} onClick={() => { if (!editing && !c.off) c.go?.(); }}>
+                  {c.icon}
+                  <span className="grow"><b>{c.name}</b>{c.small && <small>{c.small}</small>}</span>
+                </button>
+                {editing && (
+                  <span className="central-tools">
+                    <button className="icon" aria-label={`Mover ${c.name} para trás`} onClick={() => onMove(c.id, -1)}><ChevronLeft /></button>
+                    {!c.locked && (
+                      <button className="icon" aria-pressed={!c.off} aria-label={`${c.off ? "Acender" : "Apagar"} ${c.name}`} title={c.off ? "Acender" : "Apagar"} onClick={() => c.toggle?.(!!c.off)}>
+                        <Lightbulb />
+                      </button>
+                    )}
+                    <button className="icon" aria-label={`Mover ${c.name} para frente`} onClick={() => onMove(c.id, 1)}><ChevronRight /></button>
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+      {pages.length > 1 && (
+        <div className="grid-dots" role="tablist" aria-label="Páginas da grade">
+          {pages.map((_, i) => <button key={i} role="tab" aria-selected={i === page} aria-label={`Página ${i + 1} de ${pages.length}`} onClick={() => goPage(i)} />)}
+        </div>
+      )}
+    </section>
+  );
+}
+
+type ResumeItem = { project: Project; at: string; messages: number; media: number; artifacts: number; busy: boolean };
+const KIND_NAME = { chat: "Conversa", projeto: "Projeto", code: "Code" } as const;
+const KIND_ICON = { chat: MessageCircle, projeto: Folder, code: Code } as const;
+
+function ResumeRow({ item, onOpen }: { item: ResumeItem; onOpen: (p: Project) => void }) {
+  const Icon = KIND_ICON[item.project.kind];
+  return (
+    <button className="card resume" onClick={() => onOpen(item.project)}>
+      <Icon />
+      <span className="grow">
+        <b>{item.project.name}</b>
+        <small>{item.busy ? "A Emma está trabalhando" : `${KIND_NAME[item.project.kind]} · ${when(item.at)} · ${item.messages} ${item.messages === 1 ? "mensagem" : "mensagens"}`}</small>
+      </span>
+    </button>
+  );
+}
+
+/** Módulo Retomar: rolagem própria, 4 de cara, expandir até o header com filtros. */
+function ResumeModule({ items, filter, setFilter, onOpen }: {
+  items: ResumeItem[]; filter: "semana" | "usados"; setFilter: (f: "semana" | "usados") => void; onOpen: (p: Project) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [sort, setSort] = useState<ResumeSort>("recentes");
+  const [kind, setKind] = useState<"" | Project["kind"]>("");
+  const weekAgo = Date.now() - 7 * 864e5;
+  const compact = (filter === "semana"
+    ? items.filter((i) => +new Date(i.at) >= weekAgo).sort((a, b) => b.at.localeCompare(a.at))
+    : [...items].sort((a, b) => b.messages - a.messages || b.at.localeCompare(a.at))).slice(0, 4);
+  const sorted = items.filter((i) => !kind || i.project.kind === kind).sort((a, b) =>
+    sort === "antigos" ? a.at.localeCompare(b.at)
+    : sort === "mensagens" ? b.messages - a.messages || b.at.localeCompare(a.at)
+    : sort === "midia-mais" ? b.media - a.media || b.at.localeCompare(a.at)
+    : sort === "midia-menos" ? a.media - b.media || b.at.localeCompare(a.at)
+    : sort === "artefatos" ? b.artifacts - a.artifacts || b.at.localeCompare(a.at)
+    : b.at.localeCompare(a.at));
+  const dayLabel = (at: string) => {
+    const d = new Date(at), today = new Date(); today.setHours(0, 0, 0, 0);
+    const diff = Math.round((+today - +new Date(d).setHours(0, 0, 0, 0)) / 864e5);
+    return diff <= 0 ? "Hoje" : diff === 1 ? "Ontem" : diff < 7 ? "Esta semana" : diff < 31 ? "Este mês" : "Mais antigo";
+  };
+  const grouped = sort === "recentes" || sort === "antigos";
+  let lastDay = "";
+  return (
+    <section className="resume-module" aria-label="Retomar">
+      <div className="resume-head">
+        <h2>Retomar</h2>
+        <div className="chips" role="radiogroup" aria-label="Filtro do Retomar">
+          <button role="radio" aria-checked={filter === "semana"} onClick={() => setFilter("semana")}>Última semana</button>
+          <button role="radio" aria-checked={filter === "usados"} onClick={() => setFilter("usados")}>Mais usados</button>
+        </div>
+        <button className="icon" aria-label="Expandir o Retomar" title="Ver todas" onClick={() => setExpanded(true)}><Expand /></button>
+      </div>
+      <div className="resume-scroll">
+        {compact.map((i) => <ResumeRow key={i.project.id} item={i} onOpen={onOpen} />)}
+        {!compact.length && <p className="dim">{filter === "semana" ? "Nada usado na última semana. Expanda para ver tudo." : "Nenhuma conversa ainda."}</p>}
+      </div>
+      {expanded && (
+        <div className="resume-expanded" role="dialog" aria-label="Todas as conversas">
+          <div className="resume-head">
+            <h2>Retomar</h2>
+            <button className="icon" aria-label="Fechar o Retomar expandido" onClick={() => setExpanded(false)}><X /></button>
+          </div>
+          <div className="chips wrap" role="radiogroup" aria-label="Tipo">
+            {([["", "Todos"], ["chat", "Conversas"], ["projeto", "Projetos"], ["code", "Code"]] as const).map(([k, n]) => (
+              <button key={k} role="radio" aria-checked={kind === k} onClick={() => setKind(k)}>{n}</button>
+            ))}
+          </div>
+          <div className="chips wrap" role="radiogroup" aria-label="Ordenar por">
+            {([["recentes", "Recentes"], ["antigos", "Mais antigos"], ["mensagens", "Mais mensagens"], ["midia-mais", "Mais mídia"], ["midia-menos", "Menos mídia"], ["artefatos", "Mais artefatos"]] as const).map(([k, n]) => (
+              <button key={k} role="radio" aria-checked={sort === k} onClick={() => setSort(k)}>{n}</button>
+            ))}
+          </div>
+          <div className="resume-scroll grow">
+            {sorted.map((i) => {
+              const day = grouped ? dayLabel(i.at) : "";
+              const head = day && day !== lastDay ? day : "";
+              lastDay = day;
+              return (
+                <div key={i.project.id} className="resume-entry">
+                  {head && <h3 className="section-label">{head}</h3>}
+                  <ResumeRow item={i} onOpen={(p) => { setExpanded(false); onOpen(p); }} />
+                  {(sort === "midia-mais" || sort === "midia-menos" || sort === "artefatos") && (
+                    <small className="dim resume-meta">{i.media} {i.media === 1 ? "mídia" : "mídias"} · {i.artifacts} {i.artifacts === 1 ? "artefato" : "artefatos"}</small>
+                  )}
+                </div>
+              );
+            })}
+            {!sorted.length && <p className="dim">Nada deste tipo ainda.</p>}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** A Central modular: banner, grade paginada e Retomar, cada um no seu módulo. */
+export function Central({ look, boot, working, onGo, onOpenPlugin, onResume, onError, nav }: {
+  look: Look; boot: Boot; working: Set<string>;
   onGo: (to: "chat" | "code" | PageName) => void; onOpenPlugin: (p: Plugin) => void;
-  onResume: () => void; onError: (e: unknown) => void; nav: ReactNode;
+  onResume: (p: Project) => void; onError: (e: unknown) => void; nav: ReactNode;
 }) {
   const { plugins, reload } = usePlugins(onError);
+  const cfg = useCentralConfig();
   const [editing, setEditing] = useState(false);
-  const [order, setOrder] = useState<string[]>(() => {
-    try { return JSON.parse(localStorage.getItem("central-order") ?? "[]"); } catch { return []; }
-  });
-  const [offFeatures, setOffFeatures] = useState<string[]>(() => {
-    try { return JSON.parse(localStorage.getItem("central-off") ?? "[]"); } catch { return []; }
-  });
-  const saveOrder = (next: string[]) => { setOrder(next); localStorage.setItem("central-order", JSON.stringify(next)); };
-  const saveOff = (next: string[]) => { setOffFeatures(next); localStorage.setItem("central-off", JSON.stringify(next)); };
-
+  const library = useLibrary(onError);
   const feature = (id: string, name: string, Icon: typeof MessageCircle, to: "chat" | "code" | PageName): CentralCard => ({
-    id, name, icon: <Icon />, off: offFeatures.includes(id), go: () => onGo(to),
-    toggle: (on) => saveOff(on ? offFeatures.filter((x) => x !== id) : [...offFeatures, id]),
+    id, name, icon: <Icon />, off: cfg.offFeatures.includes(id), go: () => onGo(to),
+    toggle: (on) => cfg.saveOff(on ? cfg.offFeatures.filter((x) => x !== id) : [...cfg.offFeatures, id]),
   });
   const cards: CentralCard[] = [
     feature("chat", "Chat", MessageCircle, "chat"),
@@ -73,19 +231,28 @@ export function Central({ look, last, busy, onGo, onOpenPlugin, onResume, onErro
     })),
     { id: "connectors", name: "Conectores", icon: <Cable />, small: "ainda não existe", locked: true, off: true },
   ];
-  const rank = (id: string) => { const i = order.indexOf(id); return i < 0 ? order.length + cards.findIndex((c) => c.id === id) : i; };
+  const rank = (id: string) => { const i = cfg.order.indexOf(id); return i < 0 ? cfg.order.length + cards.findIndex((c) => c.id === id) : i; };
   const shown = [...cards].sort((a, b) => rank(a.id) - rank(b.id));
   const move = (id: string, by: number) => {
     const ids = shown.map((c) => c.id);
     const i = ids.indexOf(id), j = i + by;
     if (j < 0 || j >= ids.length) return;
     [ids[i], ids[j]] = [ids[j], ids[i]];
-    saveOrder(ids);
+    cfg.saveOrder(ids);
   };
-
+  const items: ResumeItem[] = boot.projects.map((project) => {
+    const mine = (library ?? []).filter((i) => i.project_id === project.id);
+    return {
+      project, at: boot.activity[project.id] ?? project.updated_at,
+      messages: boot.stats?.[project.id]?.messages ?? 0,
+      media: (boot.stats?.[project.id]?.media ?? 0) + mine.filter((i) => i.kind === "imagem").length,
+      artifacts: mine.filter((i) => i.kind !== "imagem").length,
+      busy: working.has(project.id),
+    };
+  });
   return (
     <>
-      <div className="page-body">
+      <div className="central-shell">
         <div className="banner">
           <Wallpaper look={look} kind={look.wall === "liso" ? "montanhas" : look.wall} />
           <h1>Central</h1>
@@ -94,40 +261,18 @@ export function Central({ look, last, busy, onGo, onOpenPlugin, onResume, onErro
             {editing ? <Check /> : <Pencil />}
           </button>
         </div>
-        <div className="page-in">
-          {editing && <p className="dim central-hint">Use as setas para reordenar e a lâmpada para acender ou apagar. Plug-ins fica sempre aceso: é a porta de criar, editar e apagar plug-ins.</p>}
-          <div className="cards" data-editing={editing}>
-            {shown.map((c) => (
-              <div key={c.id} className="central-card" data-off={!!c.off}>
-                <button className="central-open" aria-disabled={!editing && !!c.off}
-                  onClick={() => { if (!editing && !c.off) c.go?.(); }}>
-                  {c.icon}
-                  <span className="grow"><b>{c.name}</b>{c.small && <small>{c.small}</small>}</span>
-                </button>
-                {editing && (
-                  <span className="central-tools">
-                    <button className="icon" aria-label={`Mover ${c.name} para trás`} onClick={() => move(c.id, -1)}><ChevronLeft /></button>
-                    {!c.locked && (
-                      <button className="icon" aria-pressed={!c.off} aria-label={`${c.off ? "Acender" : "Apagar"} ${c.name}`}
-                        title={c.off ? "Acender" : "Apagar"} onClick={() => c.toggle?.(!!c.off)}>
-                        <Lightbulb />
-                      </button>
-                    )}
-                    <button className="icon" aria-label={`Mover ${c.name} para frente`} onClick={() => move(c.id, 1)}><ChevronRight /></button>
-                  </span>
-                )}
+        <div className="central-modules">
+          {editing && (
+            <div className="central-editbar">
+              <p className="dim central-hint">Setas reordenam, lâmpada acende e apaga. Plug-ins fica sempre aceso.</p>
+              <div className="chips" role="radiogroup" aria-label="Deslize da grade">
+                <button role="radio" aria-checked={cfg.mode === "horizontal"} onClick={() => cfg.setMode("horizontal")}>Deslizar pro lado</button>
+                <button role="radio" aria-checked={cfg.mode === "vertical"} onClick={() => cfg.setMode("vertical")}>Deslizar pra cima</button>
               </div>
-            ))}
-          </div>
-          {last && (
-            <section className="stack">
-              <h2>Retomar</h2>
-              <button className="card resume" onClick={onResume}>
-                {last.project.kind === "chat" ? <MessageCircle /> : last.project.kind === "code" ? <Code /> : <Folder />}
-                <span className="grow"><b>{last.project.name}</b><small>{busy ? "A Emma está trabalhando" : `${last.project.kind === "chat" ? "Conversa" : last.project.kind === "code" ? "Projeto do Code" : "Projeto"}, última atividade ${when(last.at)}`}</small></span>
-              </button>
-            </section>
+            </div>
           )}
+          <AppGrid cards={shown} editing={editing} mode={cfg.mode} onMove={move} />
+          <ResumeModule items={items} filter={cfg.resumeFilter} setFilter={cfg.setResumeFilter} onOpen={onResume} />
         </div>
       </div>
       <footer className="page-nav">{nav}</footer>

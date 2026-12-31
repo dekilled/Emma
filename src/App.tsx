@@ -433,8 +433,8 @@ export default function App() {
           </div>
         )}
         {shown === "central" && (
-          <Central look={look} nav={nav} busy={!!recent[0] && working.has(recent[0].id)} last={recent[0] && { project: recent[0], at: at(recent[0]) }}
-            onResume={() => enter(recent[0])} onError={fail}
+          <Central look={look} nav={nav} boot={boot} working={working}
+            onResume={enter} onError={fail}
             onOpenPlugin={(p) => { setPlugin(p); setPage("plugins"); }}
             onGo={(to) => {
               if (to === "chat") return go(to);
