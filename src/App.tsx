@@ -474,10 +474,10 @@ export default function App() {
               onAskEmma={(idea) => {
                 setDraft({
                   nonce: Date.now(),
-                  text: `Emma, cria um plug-in pra mim e implanta ele com a ferramenta plugin_create: ${idea}. ` +
-                    "Capricha na tela em tela cheia usando as classes do tema (.screen, .hero, .panel, .rows, .chips, .empty), " +
-                    "declara só as permissões que ele realmente usa e, se fizer sentido, ferramentas pra você usar depois. " +
-                    "Só me diz que ficou pronto com o recibo da ferramenta.",
+                  text: `Emma, cria um plug-in pra mim: ${idea}. ` +
+                    "Quero uma telinha bonita, combinando com o app, fácil de entender e de usar no celular. " +
+                    "Só pede as permissões que ele realmente precisar. " +
+                    "Quando ficar pronto, me conta o que ele faz, o que ele pode acessar e se ficou alguma limitação.",
                 });
                 setPage(null);
                 go("chat");

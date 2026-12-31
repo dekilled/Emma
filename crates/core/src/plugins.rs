@@ -205,18 +205,72 @@ pub fn html(root: &Path, id: &str) -> Result<String> {
     Ok(std::fs::read_to_string(dir_of(root, id)?.join("index.html"))?)
 }
 
+/// Recibo conferido no disco: manifesto presente, íntegro e com o id certo,
+/// tela presente e não vazia. É isto que o ledger aceita como gravação de plug-in —
+/// plug-in mora na pasta de dados do app, não na pasta do projeto.
+pub fn verify_on_disk(root: &Path, id: &str) -> Result<Plugin> {
+    let dir = dir_of(root, id)?;
+    let text = std::fs::read_to_string(dir.join("manifest.json"))
+        .map_err(|_| crate::Error(format!("O manifesto do plug-in \"{id}\" não está no disco.")))?;
+    if text.trim().is_empty() {
+        return err(format!("O manifesto do plug-in \"{id}\" está vazio no disco."));
+    }
+    let manifest: Manifest = serde_json::from_str(&text)
+        .map_err(|e| crate::Error(format!("O manifesto do plug-in \"{id}\" está ilegível no disco: {e}")))?;
+    if manifest.id != id {
+        return err(format!("O manifesto no disco é do plug-in \"{}\", não de \"{id}\".", manifest.id));
+    }
+    let html = std::fs::read_to_string(dir.join("index.html"))
+        .map_err(|_| crate::Error(format!("A tela do plug-in \"{id}\" não está no disco.")))?;
+    validate(&manifest, &html)?;
+    get(root, id)
+}
+
+/// Apontamentos leves de qualidade da tela, para a Emma corrigir antes de entregar.
+/// Não barram a criação: são o critério de revisão, não uma parede.
+pub fn quality_notes(html: &str) -> Vec<String> {
+    let low = html.to_lowercase();
+    let has_class = |name: &str| {
+        low.contains(&format!("class=\"{name}"))
+            || low.contains(&format!("class='{name}"))
+            || low.contains(&format!(" {name}\""))
+            || low.contains(&format!(" {name}'"))
+            || low.contains(&format!(" {name} "))
+    };
+    let mut notes = vec![];
+    if !has_class("screen") {
+        notes.push("a tela não usa a estrutura de tela cheia do tema (.screen); sem ela o plug-in vira um retângulo solto".into());
+    }
+    if !has_class("hero") {
+        notes.push("falta o cabeçalho com ícone, título e resumo (.hero), para ele saber onde está".into());
+    }
+    if !["panel", "rows", "row", "chips"].iter().any(|c| has_class(c)) {
+        notes.push("o conteúdo não usa painéis nem listas do tema (.panel, .rows, .chips); texto solto parece inacabado".into());
+    }
+    if (low.contains("<ul") || low.contains("storage.get") || low.contains("http(")) && !has_class("empty") {
+        notes.push("falta o estado vazio (.empty): quando não houver nada para mostrar, a tela precisa dizer isso com carinho, não ficar em branco".into());
+    }
+    if low.contains("background:#fff") || low.contains("background: #fff") || low.contains("background:white") || low.contains("background: white") {
+        notes.push("há fundo branco fixo no código; use as cores do tema (var(--bg), var(--card), var(--text)) para combinar com o app".into());
+    }
+    if low.contains("<button") && !low.contains("primary") {
+        notes.push("nenhum botão principal destacado (.primary); a ação mais importante precisa saltar aos olhos".into());
+    }
+    notes
+}
+
 pub fn create(root: &Path, manifest: &Manifest, html: &str) -> Result<Plugin> {
     validate(manifest, html)?;
     let dir = dir_of(root, &manifest.id)?;
     if dir.join("manifest.json").exists() {
-        return err(format!("Já existe um plug-in com id \"{}\". Use plugin_update para mudar ele.", manifest.id));
+        return err(format!("Já existe um plug-in com id \"{}\". Para mudar ele, atualize o existente; para um plug-in novo de verdade, escolha outro id. Nada foi criado agora.", manifest.id));
     }
     std::fs::create_dir_all(&dir)?;
     std::fs::write(dir.join("manifest.json"), serde_json::to_string_pretty(manifest)?)?;
     std::fs::write(dir.join("index.html"), html)?;
     write_state(&dir, &State { enabled: true, settings: Map::new() })?;
     // Recibo: relê do disco antes de dizer que existe.
-    get(root, &manifest.id)
+    verify_on_disk(root, &manifest.id)
 }
 
 pub fn update(root: &Path, id: &str, manifest: Option<&Manifest>, html: Option<&str>) -> Result<Plugin> {
@@ -233,12 +287,16 @@ pub fn update(root: &Path, id: &str, manifest: Option<&Manifest>, html: Option<&
     validate(&new_manifest, &new_html)?;
     std::fs::write(dir.join("manifest.json"), serde_json::to_string_pretty(&new_manifest)?)?;
     std::fs::write(dir.join("index.html"), &new_html)?;
-    get(root, id)
+    verify_on_disk(root, id)
 }
 
 pub fn delete(root: &Path, id: &str) -> Result<String> {
     let p = get(root, id)?;
-    std::fs::remove_dir_all(dir_of(root, id)?)?;
+    let dir = dir_of(root, id)?;
+    std::fs::remove_dir_all(&dir)?;
+    if dir.exists() {
+        return err(format!("O plug-in \"{}\" continua no disco depois de apagar.", p.manifest.name));
+    }
     Ok(p.manifest.name)
 }
 
@@ -248,7 +306,11 @@ pub fn set_enabled(root: &Path, id: &str, enabled: bool) -> Result<Plugin> {
     let mut s = read_state(&dir);
     s.enabled = enabled;
     write_state(&dir, &s)?;
-    get(root, id)
+    let p = verify_on_disk(root, id)?;
+    if p.enabled != enabled {
+        return err("O liga/desliga não ficou gravado no disco.");
+    }
+    Ok(p)
 }
 
 pub fn set_settings(root: &Path, id: &str, values: &Value) -> Result<Plugin> {
@@ -597,6 +659,25 @@ mod tests {
         let back = import_package(root, &pkg).unwrap();
         assert_eq!(back.manifest.id, "teste");
         assert!(import_package(root, &json!({"format": "outra"})).is_err());
+    }
+
+    #[test]
+    fn recibo_conferido_no_disco_e_qualidade_da_tela() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let boa = "<main class=\"screen\"><header class=\"hero\"><h1>Teste</h1></header>\
+                   <div class=\"panel\"><button class=\"primary big\">Guardar</button></div>\
+                   <ul class=\"rows\"></ul><div class=\"empty\">Nada ainda.</div></main>";
+        create(root, &manifest(), boa).unwrap();
+        assert!(verify_on_disk(root, "teste").is_ok());
+        assert!(quality_notes(boa).is_empty(), "{:?}", quality_notes(boa));
+        let furrequinha = "<p>oi</p><button>ok</button>";
+        let notes = quality_notes(furrequinha);
+        assert!(notes.iter().any(|n| n.contains(".screen")), "{notes:?}");
+        assert!(notes.iter().any(|n| n.contains(".hero")), "{notes:?}");
+        // Tela apagada do disco não sustenta recibo.
+        std::fs::remove_file(root.join("teste/index.html")).unwrap();
+        assert!(verify_on_disk(root, "teste").is_err());
     }
 
     #[test]

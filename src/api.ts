@@ -58,7 +58,7 @@ type Bridge = {
 };
 
 /** Versão desta compilação. Anda junto com package.json, Cargo.toml e tauri.conf.json. */
-export const APP_VERSION = "0.5.0";
+export const APP_VERSION = "0.5.1";
 
 export type UpdateEvent =
   | { type: "checked"; available: boolean; version: string; versionCode: number; notes: string; published_at: string }

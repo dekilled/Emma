@@ -190,7 +190,7 @@ export function PluginsPage({ onOpen, onAskEmma, onError }: {
     <>
       <section className="setting plugin-create" aria-label="Criar plug-in">
         <h2>Criar um plug-in novo</h2>
-        <p className="dim">Descreva a ideia e a Emma faz e implanta pra você, com recibo da ferramenta. Ou crie na mão, ou importe um pacote.</p>
+        <p className="dim">Descreva a ideia do seu jeito e a Emma faz pra você, depois te conta o que ele faz. Ou crie na mão, ou importe um pacote.</p>
         <label>Sua ideia
           <input value={idea} placeholder="Ex.: um contador de dias sem fumar, com recorde"
             onChange={(e) => setIdea(e.target.value)}

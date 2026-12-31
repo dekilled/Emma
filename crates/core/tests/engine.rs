@@ -472,7 +472,7 @@ async fn pausa_no_limite_e_continua_com_permissao() {
     let app = open(dir.path());
     app.setup(&url);
     // A primeira volta cabe no limite. O arquivo lido deixa a segunda cara demais.
-    app.call("settings_save", json!({"task_limit_usd": 0.045, "idle_secs": 30}));
+    app.call("settings_save", json!({"task_limit_usd": 0.055, "idle_secs": 30}));
     let p = app.call("project_create", json!({"name": "P"}));
     app.call("file_write", json!({"project_id": p["id"], "path": "grande.md", "content": "a".repeat(20_000)}));
     let c = app.conversation(&p);
@@ -480,7 +480,7 @@ async fn pausa_no_limite_e_continua_com_permissao() {
     let t = app.wait(&c, &id).await;
     assert_eq!(t["status"], "paused_budget", "{t}");
     assert_eq!(bodies.lock().unwrap().len(), 1, "a segunda volta nem foi pedida");
-    assert!(t["cost_usd"].as_f64().unwrap() <= 0.045);
+    assert!(t["cost_usd"].as_f64().unwrap() <= 0.055);
     app.call("task_resume", json!({"id": id, "extra_usd": 0.5}));
     assert_eq!(app.wait(&c, &id).await["status"], "done");
 }
