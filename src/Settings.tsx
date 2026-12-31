@@ -1,6 +1,6 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile } from "@tauri-apps/plugin-fs";
-import { ArrowRightLeft, AudioLines, ChevronDown, Brain, FileDown, FileUp, Folder, FolderOpen, Gauge, GitBranch, HardDrive, KeyRound, Pencil, Play, Plus, Sparkles, Trash2 } from "lucide-react";
+import { ArrowRightLeft, AudioLines, ChevronDown, ChevronRight, Brain, FileDown, FileUp, Folder, FolderOpen, Gauge, GitBranch, HardDrive, KeyRound, Pencil, Play, Plus, Sparkles, Trash2 } from "lucide-react";
 import { FormEvent, useEffect, useState } from "react";
 import { Boot, call, filesHidden, isAndroid, MemoryItem, Model, Profile, Project, Provider } from "./api";
 import { pickedName, ShowFolder, toB64 } from "./Files";
@@ -83,25 +83,33 @@ export const SECTIONS: { key: Section; name: string; hint: string; icon: typeof 
 export function Settings({ boot, section, onSection, reload, onAsk }: { boot: Boot; section?: Section; onSection: (s: Section) => void; reload: () => Promise<void>; onAsk: Ask }) {
   const [adding, setAdding] = useState(false);
   const [round, setRound] = useState(0);
-  if (section === "models")
+  if (section === "models") {
+    const importBlock = (
+      <section className="section-card secondary-card stack">
+        <h2 className="section-label">Arquivo de provedor</h2>
+        <p className="dim">Importe de um arquivo .md ou .xml com nome, provedor e chave, ou preencha nos cartões acima.</p>
+        <ImportProvider reload={async () => { await reload(); setRound((n) => n + 1); }} />
+      </section>
+    );
     return (
       <>
         <p className={boot.vault.persistent ? "dim" : "note warn"}>{boot.vault.text}</p>
-        <p className="dim">Importe de um arquivo .md ou .xml com nome, provedor e chave, ou preencha abaixo.</p>
-        <ImportProvider reload={async () => { await reload(); setRound((n) => n + 1); }} />
+        {!boot.providers.length && importBlock}
         {boot.providers.map((p) => <ProviderCard key={p.id + round} p={p} boot={boot} reload={reload} onAsk={onAsk} />)}
         {adding ? (
           <ProviderCard p={{ id: "", name: "", kind: "openai", base_url: "https://" }} boot={boot} reload={async () => { await reload(); setAdding(false); }} onAsk={onAsk} />
         ) : (
-          <button onClick={() => setAdding(true)}><Plus /> Outro provedor</button>
+          <button className="add-dashed" onClick={() => setAdding(true)}><Plus /> Outro provedor</button>
         )}
+        {!!boot.providers.length && importBlock}
       </>
     );
+  }
   if (section === "emma")
     return (
       <>
-        <ImportEmma reload={async () => { await reload(); setRound((n) => n + 1); }} />
         <Personality key={round} boot={boot} reload={reload} onAsk={onAsk} />
+        <ImportEmma reload={async () => { await reload(); setRound((n) => n + 1); }} />
       </>
     );
   if (section === "voice") return <VoiceForm boot={boot} reload={reload} />;
@@ -112,15 +120,17 @@ export function Settings({ boot, section, onSection, reload, onAsk }: { boot: Bo
       <>
         {filesHidden() && <ShowFolder />}
         <p className="dim">Cada projeto e cada conversa solta tem a própria pasta, com arquivos comuns que qualquer explorador abre.</p>
-        <ul className="plain">
-          {boot.projects.map((p) => <li key={p.id} className="task"><span>{p.name}</span><small className="path">{p.folder}</small></li>)}
+        <ul className="plain tiles">
+          {boot.projects.map((p) => (
+            <li key={p.id} className="tile"><div className="storage-row grow"><Folder /><span className="grow"><b>{p.name}</b><small className="path trunc" title={p.folder}>{p.folder}</small></span></div></li>
+          ))}
         </ul>
       </>
     );
   return (
     <ul className="plain tiles">
       {SECTIONS.map(({ key, name, hint, icon: Icon }) => (
-        <li key={key} className="tile"><button className="open" onClick={() => onSection(key)}><Icon /><span className="grow"><b>{name}</b><small>{hint}</small></span></button></li>
+        <li key={key} className="tile"><button className="open" onClick={() => onSection(key)}><Icon /><span className="grow"><b>{name}</b><small>{hint}</small></span><ChevronRight className="chev" aria-hidden /></button></li>
       ))}
     </ul>
   );
@@ -136,15 +146,15 @@ function General() {
   return (
     <>
       <p className="dim">Vale em todas as conversas, inclusive novas. A Emma guarda o que você conta para ela, menos no Code e nos projetos de memória fechada.</p>
-      <form className="inline" onSubmit={(e) => { e.preventDefault(); if (text.trim()) { run(call("memory_item_save", { item: { id: "", project_id: "geral", text: text.trim(), done: false } })); setText(""); } }}>
+      <form className="section-card add-row" style={{ marginTop: 0 }} onSubmit={(e) => { e.preventDefault(); if (text.trim()) { run(call("memory_item_save", { item: { id: "", project_id: "geral", text: text.trim(), done: false } })); setText(""); } }}>
         <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Algo para ela lembrar sempre" aria-label="Nova lembrança" />
-        <button className="icon" aria-label="Guardar lembrança"><Plus /></button>
+        <button className="primary" aria-label="Guardar lembrança"><Plus /></button>
       </form>
       {error && <p className="form-error" role="alert">{error}</p>}
       <ul className="plain">
-        {items?.map((i) => <li key={i.id} className="check"><span className="grow">{i.text}</span><button className="icon quiet" aria-label={`Esquecer ${i.text}`} onClick={() => run(call("delete", { table: "memory_items", id: i.id }))}><Trash2 /></button></li>)}
+        {items?.map((i) => <li key={i.id} className="check memory-row"><span className="grow">{i.text}</span><button className="icon quiet" aria-label={`Esquecer ${i.text}`} onClick={() => run(call("delete", { table: "memory_items", id: i.id }))}><Trash2 /></button></li>)}
       </ul>
-      {items && !items.length && <p className="dim">Nada guardado ainda.</p>}
+      {items && !items.length && <div className="empty-note"><Brain /><b>Nada guardado ainda</b><span>Escreva acima o que a Emma deve lembrar sempre.</span></div>}
     </>
   );
 }
@@ -177,7 +187,8 @@ function VoiceForm({ boot, reload }: { boot: Boot; reload: () => Promise<void> }
     <Field label={label} hint={hint}><input value={v[k]} placeholder={same && !boot.voice[k] ? now[k] : ""} onChange={(e) => setV({ ...v, [k]: e.target.value })} /></Field>
   );
   return (
-    <form className="stack" onSubmit={(e) => { e.preventDefault(); run(() => call("voice_save", v)); }}>
+    <form className="section-card stack" onSubmit={(e) => { e.preventDefault(); run(() => call("voice_save", v)); }}>
+      <h2 className="section-label">Voz da Emma</h2>
       <p className="dim">{using ? `${using.name} fala${listening && listening.id !== using.id ? ` e ${listening.name} ouve` : " e ouve"}. ` : "Cadastre ElevenLabs, Fish Audio, Venice, Gemini ou OpenAI em Modelos e chaves. "}O áudio que você grava vai para o serviço virar texto e não fica guardado no aparelho. O gasto com voz aparece só na conta do serviço, não na soma do app.</p>
       <div className="grid">
         <Field label="Quem fala">
@@ -215,11 +226,27 @@ function Limits({ boot, reload }: { boot: Boot; reload: () => Promise<void> }) {
   const [limit, setLimit] = useState(String(boot.task_limit_usd));
   const [idle, setIdle] = useState(String(boot.idle_secs));
   const { run, note } = useSave(reload);
+  const presets = (values: string[], value: string, set: (v: string) => void, label: string) => (
+    <div className="chips" role="radiogroup" aria-label={label}>
+      {values.map((v) => <button type="button" key={v} role="radio" aria-checked={value === v} onClick={() => set(v)}>{v}</button>)}
+    </div>
+  );
   return (
     <form className="stack" onSubmit={(e) => { e.preventDefault(); run(() => call("settings_save", { task_limit_usd: num(limit), idle_secs: num(idle) })); }}>
-      <div className="grid">
-        <Field label="Gasto por trabalho (US$)" hint="Ao chegar perto, a Emma pausa e pergunta."><input inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} /></Field>
-        <Field label="Espera sem resposta (segundos)" hint="Depois disso, tenta de novo e avisa."><input inputMode="numeric" value={idle} onChange={(e) => setIdle(e.target.value)} /></Field>
+      <p className="dim">Os freios da Emma: quanto ela pode gastar num trabalho só e quanto tempo espera antes de tentar de novo.</p>
+      <div className="limit-grid">
+        <section className="section-card limit-card">
+          <h2 className="section-label">Gasto por trabalho</h2>
+          <div className="big-input"><span className="unit">US$</span><input aria-label="Gasto por trabalho em dólares" inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} /></div>
+          {presets(["1", "2", "5", "10"], limit, setLimit, "Valores rápidos de gasto")}
+          <small>Ao chegar perto, a Emma pausa e pergunta.</small>
+        </section>
+        <section className="section-card limit-card">
+          <h2 className="section-label">Espera sem resposta</h2>
+          <div className="big-input"><input aria-label="Espera sem resposta em segundos" inputMode="numeric" value={idle} onChange={(e) => setIdle(e.target.value)} /><span className="unit">segundos</span></div>
+          {presets(["60", "90", "180", "300"], idle, setIdle, "Valores rápidos de espera")}
+          <small>Depois disso, tenta de novo e avisa.</small>
+        </section>
       </div>
       {note}
       <div className="buttons"><button className="primary">Salvar limites</button></div>
@@ -241,8 +268,14 @@ function ProviderCard({ p, boot, reload, onAsk }: { p: Provider; boot: Boot; rel
     if (await run(() => call("provider_save", { provider, key }))) setKey("");
   }
   return (
-    <div className="block">
+    <div className="block stack">
+      <div className="section-head">
+        <span className="avatar" aria-hidden>{(v.name || "?").trim().charAt(0).toUpperCase() || "?"}</span>
+        <span className="grow"><b>{v.name || "Novo provedor"}</b><small>{v.kind === "anthropic" ? "Anthropic" : VOICES[v.kind] ? `${VOICES[v.kind].name} (só voz)` : "Compatível com OpenAI"}</small></span>
+        <span className="status-chip" data-on={!!p.has_key}><i />{p.has_key ? "Chave guardada" : "Sem chave"}</span>
+      </div>
       <form className="stack" onSubmit={submit}>
+        <h3 className="section-label">Conexão</h3>
         <div className="grid">
           <Field label="Nome"><input value={v.name} placeholder="Venice, OpenRouter, Ollama" onChange={(e) => setV({ ...v, name: e.target.value })} /></Field>
           <Field label="Tipo">
@@ -265,12 +298,15 @@ function ProviderCard({ p, boot, reload, onAsk }: { p: Provider; boot: Boot; rel
       </form>
       {p.id && !VOICES[p.kind] && (
         <div className="models">
-          <h3>Modelos</h3>
+          <h3 className="section-label">Modelos · preço por milhão</h3>
           {models.map((m) => model?.id === m.id ? null : (
-            <button key={m.id} className="row" onClick={() => setModel(m)}>{m.name} <small>US$ {m.price_in} entrada, US$ {m.price_out} saída, por milhão</small></button>
+            <button key={m.id} className="model-row" onClick={() => setModel(m)}>
+              <b>{m.name}</b>
+              <span className="price">US$ {m.price_in} entrada<br />US$ {m.price_out} saída</span>
+            </button>
           ))}
           {model ? <ModelForm key={model.id} m={model} reload={reload} onDone={() => setModel(undefined)} /> : (
-            <button onClick={() => setModel({ id: "", provider_id: p.id, name: "", price_in: 0, price_out: 0, price_cache_read: 0, price_cache_write: 0, max_output: 8000, reasoning: false })}><Plus /> Modelo</button>
+            <button className="add-dashed" onClick={() => setModel({ id: "", provider_id: p.id, name: "", price_in: 0, price_out: 0, price_cache_read: 0, price_cache_write: 0, max_output: 8000, reasoning: false })}><Plus /> Modelo</button>
           )}
         </div>
       )}
@@ -356,16 +392,22 @@ function Personality({ boot, reload, onAsk }: { boot: Boot; reload: () => Promis
   return (
     <>
       <form className="block stack" onSubmit={(e) => { e.preventDefault(); run(() => call("emma_save", v)); }}>
-        <Field label="Personalidade" hint="O jeito dela em todo lugar. Você escreve uma vez só."><textarea rows={7} value={v.personality} onChange={(e) => setV({ ...v, personality: e.target.value })} /></Field>
+        <div className="section-head">
+          <span className="avatar" aria-hidden><Sparkles /></span>
+          <span className="grow"><b>Emma</b><small>O jeito dela em todo lugar</small></span>
+        </div>
+        <Field label="Personalidade" hint="Você escreve uma vez só."><textarea rows={7} value={v.personality} onChange={(e) => setV({ ...v, personality: e.target.value })} /></Field>
         <Advanced boot={boot} model={v.model_id} effort={v.effort} onChange={(model_id, effort) => setV({ ...v, model_id, effort })} />
         {note}
         <div className="buttons"><button className="primary">Salvar personalidade</button></div>
       </form>
-      <h3>Especialidades</h3>
-      <p className="dim">O que ela sabe fazer a mais. Você escolhe uma embaixo da mensagem, e ela se soma à personalidade.</p>
+      <div className="stack" style={{ gap: 6 }}>
+        <h2 className="section-label">Especialidades</h2>
+        <p className="dim">O que ela sabe fazer a mais. Você escolhe uma embaixo da mensagem, e ela se soma à personalidade.</p>
+      </div>
       {boot.profiles.map((p) => <SkillCard key={p.id} p={p} boot={boot} reload={reload} onAsk={onAsk} />)}
       {adding ? <SkillCard p={{ id: "", key: "", name: "", persona: "", model_id: null, effort: "" }} boot={boot} reload={async () => { await reload(); setAdding(false); }} onAsk={onAsk} onCancel={() => setAdding(false)} />
-        : <button onClick={() => setAdding(true)}><Plus /> Nova especialidade</button>}
+        : <button className="add-dashed" onClick={() => setAdding(true)}><Plus /> Nova especialidade</button>}
     </>
   );
 }
@@ -416,7 +458,8 @@ function ImportEmma({ reload }: { reload: () => Promise<void> }) {
     return "Arquivo salvo, sem as suas chaves.";
   });
   return (
-    <div className="stack">
+    <section className="section-card secondary-card stack">
+      <h2 className="section-label">Arquivo XML</h2>
       <p className="dim">Configure tudo de uma vez por um arquivo XML. Salve o atual, edite e importe de volta. O que não estiver no arquivo fica como está.</p>
       <div className="inline wrap">
         <button type="button" onClick={importar}><FileUp /> Importar XML</button>
@@ -424,7 +467,7 @@ function ImportEmma({ reload }: { reload: () => Promise<void> }) {
       </div>
       {state.error && <p className="form-error" role="alert">{state.error}</p>}
       {state.ok && <p className="form-ok" role="status">{state.ok}</p>}
-    </div>
+    </section>
   );
 }
 
@@ -449,6 +492,7 @@ export function ProjectForm({ project, kind, onSaved, onClose, onDelete, onMove 
   const [instructions, setInstructions] = useState(project?.instructions ?? "");
   const [closed, setClosed] = useState(project?.closed ?? false);
   const [error, setError] = useState("");
+  const [origin, setOrigin] = useState<"zero" | "git" | "zip">("zero");
   const [cloneUrl, setCloneUrl] = useState("");
   const [cloneBranch, setCloneBranch] = useState("");
   const [cloneUser, setCloneUser] = useState("");
@@ -488,41 +532,71 @@ export function ProjectForm({ project, kind, onSaved, onClose, onDelete, onMove 
       setError(String(x));
     }
   }
+  const origins = [
+    ["zero", Plus, "Criar do zero", "Pasta nova, pronta para a Emma trabalhar"],
+    ["git", GitBranch, "Clonar um repositório Git", "HTTPS, ramo e token no cofre do aparelho"],
+    ["zip", FileUp, "Importar um zip", "Descompacta dentro do projeto"],
+  ] as const;
   return (
     <Sheet title={project ? "Projeto" : kind === "code" ? "Novo projeto do Code" : "Novo projeto"} onClose={onClose}>
       <form className="stack" onSubmit={submit}>
-        <Field label="Nome"><input autoFocus value={name} onChange={(e) => setName(e.target.value)} /></Field>
-        <Field label="Instruções" hint="Entram em todas as conversas deste projeto."><textarea rows={7} value={instructions} onChange={(e) => setInstructions(e.target.value)} /></Field>
-        <label className="tick"><input type="checkbox" checked={closed} onChange={(e) => setClosed(e.target.checked)} /> As memórias deste projeto não saem daqui</label>
-        {project && <p className="dim path">{project.folder}</p>}
         {!project && (
-          <details className="advanced">
-            <summary>Clonar um repositório Git</summary>
-            <div className="stack">
-              <Field label="Endereço HTTPS" hint="Exemplo: https://github.com/voce/projeto.git. O nome acima pode ficar vazio.">
-                <input value={cloneUrl} onChange={(e) => setCloneUrl(e.target.value)} inputMode="url" autoCapitalize="none" autoCorrect="off" />
-              </Field>
-              <Field label="Ramo" hint="Vazio usa o ramo principal do repositório.">
+          <>
+            <h2 className="section-label">De onde ele nasce?</h2>
+            <div className="choices" role="radiogroup" aria-label="Origem do projeto">
+              {origins.map(([key, Icon, title, hint]) => (
+                <button type="button" key={key} className="choice" role="radio" aria-checked={origin === key} onClick={() => setOrigin(key)}>
+                  <span className="avatar" aria-hidden><Icon /></span>
+                  <span className="grow"><b>{title}</b><small>{hint}</small></span>
+                  <span className="radio" aria-hidden />
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+        <Field label="Nome" hint={!project && origin !== "zero" ? "Pode ficar vazio: uso o nome do repositório ou do arquivo." : undefined}>
+          <input autoFocus value={name} onChange={(e) => setName(e.target.value)} />
+        </Field>
+        {(project || origin === "zero") && (
+          <>
+            <Field label="Instruções" hint="Entram em todas as conversas deste projeto."><textarea rows={6} value={instructions} onChange={(e) => setInstructions(e.target.value)} /></Field>
+            <label className="tick"><input type="checkbox" checked={closed} onChange={(e) => setClosed(e.target.checked)} /> As memórias deste projeto não saem daqui</label>
+          </>
+        )}
+        {project && <p className="dim path trunc" title={project.folder}>{project.folder}</p>}
+        {!project && origin === "git" && (
+          <div className="section-card stack">
+            <h3 className="section-label">Repositório</h3>
+            <Field label="Endereço HTTPS" hint="Exemplo: https://github.com/voce/projeto.git">
+              <input value={cloneUrl} onChange={(e) => setCloneUrl(e.target.value)} inputMode="url" autoCapitalize="none" autoCorrect="off" />
+            </Field>
+            <div className="grid">
+              <Field label="Ramo" hint="Vazio usa o ramo principal.">
                 <input value={cloneBranch} onChange={(e) => setCloneBranch(e.target.value)} autoCapitalize="none" autoCorrect="off" placeholder="main" />
               </Field>
               <Field label="Usuário" hint="No GitHub pode deixar vazio.">
                 <input value={cloneUser} onChange={(e) => setCloneUser(e.target.value)} autoCapitalize="none" autoCorrect="off" />
               </Field>
-              <Field label="Token de acesso" hint="Só para repositório privado. Fica no cofre do aparelho.">
-                <input type="password" value={cloneToken} onChange={(e) => setCloneToken(e.target.value)} autoCapitalize="none" autoCorrect="off" autoComplete="off" />
-              </Field>
-              <div className="buttons start">
-                <button type="button" disabled={cloning || !cloneUrl.trim()} onClick={clonar}><GitBranch /> {cloning ? "Clonando" : "Clonar repositório"}</button>
-              </div>
             </div>
-          </details>
+            <Field label="Token de acesso" hint="Só para repositório privado. Fica no cofre do aparelho.">
+              <input type="password" value={cloneToken} onChange={(e) => setCloneToken(e.target.value)} autoCapitalize="none" autoCorrect="off" autoComplete="off" />
+            </Field>
+          </div>
+        )}
+        {!project && origin === "zip" && (
+          <p className="dim">Escolha o arquivo .zip e ele vira um projeto com tudo dentro. Se o nome acima ficar vazio, uso o nome do arquivo.</p>
         )}
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="buttons">
-          {!project && <button type="button" onClick={importar}><FileUp /> Importar zip</button>}
           {onMove && <button type="button" onClick={onMove}><ArrowRightLeft /> {MOVE[project!.kind]}</button>}
           {onDelete && <button type="button" className="danger" onClick={onDelete}>Tirar da lista</button>}
-          <button className="primary" disabled={!name.trim()}>{project ? "Salvar projeto" : "Criar projeto"}</button>
+          {!project && origin === "git" ? (
+            <button type="button" className="primary" disabled={cloning || !cloneUrl.trim()} onClick={clonar}><GitBranch /> {cloning ? "Clonando" : "Clonar repositório"}</button>
+          ) : !project && origin === "zip" ? (
+            <button type="button" className="primary" onClick={importar}><FileUp /> Escolher zip e importar</button>
+          ) : (
+            <button className="primary" disabled={!name.trim()}>{project ? "Salvar projeto" : "Criar projeto"}</button>
+          )}
         </div>
       </form>
     </Sheet>

@@ -1,4 +1,4 @@
-import { EllipsisVertical, FolderOpen, FolderPlus, History, LayoutGrid, Link2, MessageSquarePlus, PanelRight, Pencil, Trash2, X } from "lucide-react";
+import { EllipsisVertical, FolderOpen, FolderPlus, History, LayoutGrid, Link2, MessageSquarePlus, PanelRight, Pencil, Search, Settings as Gear, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Action, Boot, call, Conversation, filesHidden, ConversationData, keepAlive, onEvent, useDocuments, Project, ProjectData, Task } from "./api";
 import Chat from "./Chat";
@@ -6,7 +6,7 @@ import Dots, { Area, WHERE } from "./Dots";
 import Files, { OpenFile, toB64 } from "./Files";
 import Git from "./Git";
 import { loadLook, LookPage, Wallpaper } from "./look";
-import { Central, Library, Page, PageName, ProjectList } from "./Pages";
+import { Central, Library, Page, PageName, ProjectList, when } from "./Pages";
 import Panel from "./Panel";
 import Preview from "./Preview";
 import { LinkWorkspace, ProjectForm, ProjectMenu, Section, SECTIONS, Settings } from "./Settings";
@@ -43,6 +43,8 @@ export default function App() {
   const [reading, setReading] = useState<Opened>();
   const [error, setError] = useState("");
   const [left, setLeft] = useState<Area>();
+  const [query, setQuery] = useState("");
+  const [rowMenu, setRowMenu] = useState<string>();
   const ids = useRef<{ project?: string; conv?: string }>({});
   ids.current = { project: project?.id, conv: conv?.id };
 
@@ -331,13 +333,17 @@ export default function App() {
   );
 
   return (
-    <div className="app" data-view={view ?? ""} data-area={area}>
+    <div className="app" data-view={view ?? ""} data-area={area} data-page={shown ?? ""}>
       <Wallpaper look={look} />
       <aside className="side">
         <div className="brand">
           <button className="home" onClick={() => { setView(null); setPage("central"); }}><span className="moon" aria-hidden /><span className="name">Lumna</span></button>
           <button className="icon only-small" aria-label="Fechar menu" onClick={() => setView(null)}><X /></button>
         </div>
+        <label className="search side-search">
+          <Search />
+          <input value={query} placeholder="Buscar conversa" aria-label="Buscar conversa" onChange={(e) => setQuery(e.target.value)} />
+        </label>
         {area === "chat" ? (
           <>
             <div className="side-head">
@@ -345,12 +351,20 @@ export default function App() {
               <button className="icon" aria-label="Nova conversa" title="Nova conversa" onClick={() => { back(); fresh(); }}><MessageSquarePlus /></button>
             </div>
             <nav className="list grow">
-              {chats.map((p) => (
+              {chats.filter((p) => p.name.toLowerCase().includes(query.trim().toLowerCase())).map((p) => (
                 <div key={p.id} className="row-wrap">
-                  <button className="row" aria-current={p.id === project?.id} onClick={() => enter(p)}>{quiet(p)}{p.name}</button>
-                  <button className="icon quiet" aria-label={`Tirar conversa ${p.name}`} title="Tirar da lista" onClick={() => removeProject(p)}><Trash2 /></button>
+                  <button className="row" aria-current={p.id === project?.id} onClick={() => enter(p)}>
+                    {quiet(p)}
+                    <span className="grow"><b>{p.name}</b><small>{when(at(p))}</small></span>
+                  </button>
+                  {rowMenu === p.id ? (
+                    <button className="icon quiet" aria-label={`Tirar conversa ${p.name}`} title="Tirar da lista" onClick={() => { setRowMenu(undefined); removeProject(p); }}><Trash2 /></button>
+                  ) : (
+                    <button className="icon quiet" aria-label={`Opções de ${p.name}`} aria-expanded={false} onClick={() => setRowMenu(p.id)}><EllipsisVertical /></button>
+                  )}
                 </div>
               ))}
+              {!!query.trim() && !chats.some((p) => p.name.toLowerCase().includes(query.trim().toLowerCase())) && <p className="dim" style={{ padding: "8px 10px" }}>Nenhuma conversa com esse nome.</p>}
             </nav>
           </>
         ) : (
@@ -363,14 +377,23 @@ export default function App() {
                   <button className="icon" aria-label="Nova conversa" title="Nova conversa" onClick={() => { back(); fresh(); }}><MessageSquarePlus /></button>
                 </div>
                 <nav className="list grow">
-                  {data?.conversations.map((c) => (
+                  {data?.conversations.filter((c) => (c.title || "Nova conversa").toLowerCase().includes(query.trim().toLowerCase())).map((c) => (
                     <div key={c.id} className="row-wrap">
                       <button className="row" aria-current={c.id === conv?.id} onClick={() => { back(); openConv(c); }}>
                         {works.some((t) => t.conversation_id === c.id) && <span className="phases" role="img" aria-label="Trabalhando" />}
-                        {c.title || "Nova conversa"}
+                        <span className="grow">
+                          <b>{c.title || "Nova conversa"}</b>
+                          <small>{boot.profiles.find((x) => x.id === c.profile_id)?.name ?? project.name}</small>
+                        </span>
                       </button>
-                      <button className="icon quiet" aria-label={`Renomear conversa ${c.title}`} title="Renomear" onClick={() => setNaming(c)}><Pencil /></button>
-                      <button className="icon quiet" aria-label={`Tirar conversa ${c.title}`} onClick={() => removeConv(c)}><Trash2 /></button>
+                      {rowMenu === c.id ? (
+                        <>
+                          <button className="icon quiet" aria-label={`Renomear conversa ${c.title}`} title="Renomear" onClick={() => { setRowMenu(undefined); setNaming(c); }}><Pencil /></button>
+                          <button className="icon quiet" aria-label={`Tirar conversa ${c.title}`} title="Tirar da lista" onClick={() => { setRowMenu(undefined); removeConv(c); }}><Trash2 /></button>
+                        </>
+                      ) : (
+                        <button className="icon quiet" aria-label={`Opções de ${c.title || "Nova conversa"}`} aria-expanded={false} onClick={() => setRowMenu(c.id)}><EllipsisVertical /></button>
+                      )}
                     </div>
                   ))}
                 </nav>
@@ -378,6 +401,10 @@ export default function App() {
             )}
           </>
         )}
+        <div className="side-foot">
+          <button onClick={() => { setView(null); setPage("central"); }}><LayoutGrid /> Central</button>
+          <button onClick={() => { setView(null); settings(); }}><Gear /> Configurações</button>
+        </div>
       </aside>
 
       <main className="main">

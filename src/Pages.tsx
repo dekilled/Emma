@@ -72,7 +72,16 @@ export function ProjectList({ code, onMenu, projects, activity, working, onOpen,
   useEffect(() => { call<{ root: string }>("workspaces").then((w) => setRoot(w.root), onError); }, [onError, projects]);
   const apps = useLibrary(onError)?.filter((i) => i.kind === "app") ?? [];
   if (!projects.length)
-    return <div className="empty"><p>{code ? "Nenhum projeto no Code ainda. Crie um aqui, ou abra os três pontinhos de um projeto em Projetos e toque em “Passar para o Code”." : "Nenhum projeto ainda. Crie um aqui, ou peça para a Emma no Chat: “transforma isso em projeto”."}</p><button className="primary" onClick={onNew}><Plus /> Novo projeto</button><button onClick={onLink}>Usar uma pasta que já existe</button></div>;
+    return (
+      <div className="empty">
+        <span className="moon big" aria-hidden />
+        <p>{code ? "Nenhum projeto no Code ainda. Crie um aqui, ou abra os três pontinhos de um projeto em Projetos e toque em “Passar para o Code”." : "Nenhum projeto ainda. Crie um aqui, ou peça para a Emma no Chat: “transforma isso em projeto”."}</p>
+        <div className="buttons">
+          <button className="primary" onClick={onNew}><Plus /> Novo projeto</button>
+          <button onClick={onLink}>Usar uma pasta que já existe</button>
+        </div>
+      </div>
+    );
   const shown = projects.filter((p) => p.name.toLowerCase().includes(q.trim().toLowerCase()));
   return (
     <>
