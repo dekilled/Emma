@@ -138,7 +138,6 @@ export function Settings({ boot, section, onSection, reload, onAsk }: { boot: Bo
   );
 }
 
-
 type UpdateState =
   | { kind: "idle" }
   | { kind: "checking" }
@@ -170,10 +169,7 @@ function Updates() {
     return (
       <section className="section-card stack">
         <h2 className="section-label">Versão do Lumna</h2>
-        <p className="dim">Você está na versão <b>{installed.version}</b>. A atualização de dentro do app é do Android por enquanto; no computador, as novas versões saem nas releases do projeto.</p>
-        <div className="buttons start">
-          <a className="button-link" href="https://github.com/dekilled/Emma/releases" target="_blank" rel="noreferrer">Ver as versões publicadas</a>
-        </div>
+        <p className="dim">Você está na versão <b>{installed.version}</b>. A atualização de dentro do app é do Android por enquanto; no computador, as novas versões saem nas releases do projeto, em github.com/dekilled/Emma/releases.</p>
       </section>
     );
   const busy = state.kind === "checking" || state.kind === "downloading";

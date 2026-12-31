@@ -132,13 +132,16 @@ class MainActivity : TauriActivity() {
           val apk = manifest.optString("apk")
           val sha = manifest.optString("sha256").lowercase()
           val code = manifest.optLong("versionCode")
+          val version = manifest.optString("version")
           // Só o repositório oficial, só APK de release, só com hash conferível.
+          // A versão vira nome de arquivo, então ela também precisa ter formato fechado.
           if (!apk.startsWith(APK_PREFIX) || !apk.endsWith(".apk") || code <= 0 ||
+            !version.matches(Regex("[0-9]+(\\.[0-9]+){1,3}([.-][0-9A-Za-z.-]+)?")) ||
             !sha.matches(Regex("[0-9a-f]{64}"))) {
             fail("A atualização publicada veio num formato que o app não reconhece. Nada foi baixado.")
             return@Thread
           }
-          val update = Update(manifest.optString("version"), code, apk, sha)
+          val update = Update(version, code, apk, sha)
           pending = update
           downloaded = null
           emit(JSONObject()
