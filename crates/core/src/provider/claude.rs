@@ -104,21 +104,21 @@ fn params(req: &Request) -> Result<MessageCreateParams, Failure> {
     Ok(p)
 }
 
-fn call_failure(e: CallError, idle: Duration) -> Failure {
+fn call_failure(e: CallError, idle: Duration, route: &str, model: &str) -> Failure {
     match &e {
         CallError::Api(a) => {
             let status = a.status().as_u16();
             let id = a.request_id().map(|r| format!(" (pedido {r})")).unwrap_or_default();
             Failure {
-                message: format!("{} [{status}]: {}{id}", status_hint(status), a.message().unwrap_or(a.raw_body())),
+                message: format!("{} [{status}] em {route} (modelo {model}): {}{id}", status_hint(status), a.message().unwrap_or(a.raw_body())),
                 retryable: a.is_retryable(),
                 retry_after: a.retry_after(),
                 usage: None,
             }
         }
         CallError::Timeout(_) => Failure::new(timeout_text(idle), true),
-        CallError::Connection(_) => Failure::new(format!("Sem conexão com o provedor: {e}"), true),
-        _ => Failure::new(format!("Falha ao falar com o provedor: {e}"), false),
+        CallError::Connection(_) => Failure::new(format!("Sem conexão com o provedor em {route}: {e}"), true),
+        _ => Failure::new(format!("Falha ao falar com o provedor em {route} (modelo {model}): {e}"), false),
     }
 }
 
@@ -126,11 +126,11 @@ pub(super) fn timeout_text(idle: Duration) -> String {
     format!("O provedor ficou {} segundos sem mandar nada. Parei de esperar.", idle.as_secs())
 }
 
-fn stream_failure(e: StreamError, idle: Duration, usage: Usage) -> Failure {
+fn stream_failure(e: StreamError, idle: Duration, usage: Usage, route: &str) -> Failure {
     let mut f = match &e {
         StreamError::Event(ev) => {
             let mut f = Failure::new(
-                format!("O provedor interrompeu a resposta: {}", ev.message().unwrap_or("sem detalhes")),
+                format!("O provedor interrompeu a resposta em {route}: {}", ev.message().unwrap_or("sem detalhes")),
                 ev.is_retryable(),
             );
             f.retry_after = ev.retry_after();
@@ -145,8 +145,11 @@ fn stream_failure(e: StreamError, idle: Duration, usage: Usage) -> Failure {
 }
 
 pub(super) async fn turn(req: Request<'_>, on: Sink<'_>) -> Result<Reply, Failure> {
+    let route = super::route("anthropic", req.base_url);
     let client = Client::builder()
-        .api_key(req.key)
+        // A chave da Anthropic vai em x-api-key; o api_key da biblioteca sairia
+        // como Authorization: Bearer, que é o formato de token, não o da chave.
+        .default_header("x-api-key", req.key)
         .base_url(req.base_url)
         .http_client(http()?)
         .timeout(req.idle)
@@ -157,7 +160,7 @@ pub(super) async fn turn(req: Request<'_>, on: Sink<'_>) -> Result<Reply, Failur
         .map_err(|e| Failure::new(format!("Configuração do provedor inválida: {e}"), false))?;
     let p = params(&req)?;
     let mut stream =
-        client.messages().create_stream(p).accumulate().await.map_err(|e| call_failure(e, req.idle))?;
+        client.messages().create_stream(p).accumulate().await.map_err(|e| call_failure(e, req.idle, &route, &req.model.name))?;
     let mut partial = Usage { estimated: true, ..Default::default() };
     let mut out_chars = 0usize;
     loop {
@@ -187,12 +190,12 @@ pub(super) async fn turn(req: Request<'_>, on: Sink<'_>) -> Result<Reply, Failur
             },
             Err(e) => {
                 partial.output = estimate_tokens(out_chars);
-                return Err(stream_failure(e, req.idle, partial));
+                return Err(stream_failure(e, req.idle, partial, &route));
             }
         }
     }
     partial.output = estimate_tokens(out_chars);
-    let msg = stream.final_message().await.map_err(|e| stream_failure(e, req.idle, partial))?;
+    let msg = stream.final_message().await.map_err(|e| stream_failure(e, req.idle, partial, &route))?;
     let u = &msg.usage;
     let usage = Usage {
         input: u.input_tokens,
@@ -223,4 +226,119 @@ pub(super) async fn turn(req: Request<'_>, on: Sink<'_>) -> Result<Reply, Failur
     let text = msg.text().to_string();
     let raw = serde_json::to_value(&msg).ok();
     Ok(Reply { text, calls, raw, stop, usage, note })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Model, Msg};
+    use crate::tools::ToolDef;
+    use std::collections::HashMap;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Servidor local de uma requisição só: devolve o que recebeu e responde o combinado.
+    async fn serve(status: u16, content_type: &'static str, body: String) -> (String, tokio::task::JoinHandle<String>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![];
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = sock.read(&mut chunk).await.unwrap();
+                if n == 0 { break; }
+                buf.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&buf).to_string();
+                if let Some(at) = text.find("\r\n\r\n") {
+                    let len: usize = text[..at].lines()
+                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap_or(0)))
+                        .unwrap_or(0);
+                    if buf.len() >= at + 4 + len { break; }
+                }
+            }
+            let reason = if status == 200 { "OK" } else { "Erro" };
+            let resp = format!("HTTP/1.1 {status} {reason}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+            sock.write_all(resp.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&buf).to_string()
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    fn sse(events: &[(&str, Value)]) -> String {
+        events.iter().map(|(name, data)| format!("event: {name}\ndata: {data}\n\n")).collect()
+    }
+
+    fn start(model: &str) -> Value {
+        json!({"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":model,"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"cache_creation_input_tokens":2,"cache_read_input_tokens":3,"output_tokens":1}}})
+    }
+
+    async fn ask(base: &str) -> Result<Reply, Failure> {
+        let model = Model { id: "m".into(), provider_id: "p".into(), name: "claude-teste".into(), price_in: 1.0, price_out: 1.0, price_cache_read: 0.0, price_cache_write: 0.0, max_output: 8000, reasoning: false };
+        let msgs = vec![Msg::user("oi")];
+        let media = HashMap::new();
+        let tools = vec![ToolDef { name: "anotar".into(), description: "Anota".into(), schema: json!({"type":"object","properties":{"texto":{"type":"string"}},"required":["texto"]}) }];
+        let req = Request { base_url: base, key: "chave-de-teste", model: &model, effort: "", system: "Você é a Emma.", messages: &msgs, media: &media, tools: &tools, max_tokens: 1000, idle: Duration::from_secs(10) };
+        // Porta da Anthropic com endereço com /v1: mesmo assim tem que cair em /v1/messages, sem duplicar.
+        super::super::turn("anthropic", req, &|_| {}).await
+    }
+
+    #[tokio::test]
+    async fn texto_em_streaming_com_endereco_com_v1() {
+        let body = sse(&[
+            ("message_start", start("claude-teste")),
+            ("content_block_start", json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})),
+            ("content_block_delta", json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Oi, Eric."}})),
+            ("content_block_stop", json!({"type":"content_block_stop","index":0})),
+            ("message_delta", json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":5}})),
+            ("message_stop", json!({"type":"message_stop"})),
+        ]);
+        let (base, seen) = serve(200, "text/event-stream", body).await;
+        let reply = ask(&format!("{base}/v1")).await.unwrap();
+        assert_eq!(reply.text, "Oi, Eric.");
+        assert_eq!(reply.usage.input, 10);
+        assert_eq!(reply.usage.output, 5);
+        let got = seen.await.unwrap();
+        assert!(got.starts_with("POST /v1/messages "), "{got}");
+        let lower = got.to_ascii_lowercase();
+        assert!(lower.contains("x-api-key: chave-de-teste"), "{got}");
+        assert!(lower.contains("anthropic-version:"), "{got}");
+        let sent: Value = serde_json::from_str(got.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(sent["model"], "claude-teste");
+        assert_eq!(sent["max_tokens"], 1000);
+        assert_eq!(sent["stream"], true);
+        assert!(sent["system"].to_string().contains("Você é a Emma."));
+        assert_eq!(sent["tools"][0]["input_schema"]["type"], "object");
+    }
+
+    #[tokio::test]
+    async fn ferramenta_vem_como_tool_use() {
+        let body = sse(&[
+            ("message_start", start("claude-teste")),
+            ("content_block_start", json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"anotar","input":{}}})),
+            ("content_block_delta", json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"texto\":\"lembrar\"}"}})),
+            ("content_block_stop", json!({"type":"content_block_stop","index":0})),
+            ("message_delta", json!({"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":7}})),
+            ("message_stop", json!({"type":"message_stop"})),
+        ]);
+        let (base, seen) = serve(200, "text/event-stream", body).await;
+        let reply = ask(&format!("{base}/v1/messages")).await.unwrap();
+        assert_eq!(reply.stop, Stop::Tools);
+        assert_eq!(reply.calls.len(), 1);
+        assert_eq!(reply.calls[0].input["texto"], "lembrar");
+        assert!(seen.await.unwrap().starts_with("POST /v1/messages "));
+    }
+
+    #[tokio::test]
+    async fn erro_mostra_a_rota_sem_mostrar_a_chave() {
+        for (status, kind) in [(401, "authentication_error"), (404, "not_found_error")] {
+            let body = json!({"type":"error","error":{"type":kind,"message":"recusado no teste"}}).to_string();
+            let (base, seen) = serve(status, "application/json", body).await;
+            let err = ask(&format!("{base}/v1")).await.unwrap_err();
+            assert!(err.message.contains(&format!("[{status}]")), "{}", err.message);
+            assert!(err.message.contains(&format!("POST {base}/v1/messages")), "{}", err.message);
+            assert!(err.message.contains("claude-teste"), "{}", err.message);
+            assert!(!err.message.contains("chave-de-teste"), "{}", err.message);
+            seen.await.unwrap();
+        }
+    }
 }

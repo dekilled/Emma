@@ -7,7 +7,7 @@
 
 use crate::gate;
 use crate::model::Action;
-use crate::{files, tools};
+use crate::{files, plugins, tools};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -184,12 +184,70 @@ fn claims_file_write(reply: &str) -> bool {
     sentences(reply).iter().any(|sentence| {
         let low = sentence.to_lowercase();
         let about_memory_or_records = low.contains("memória") || low.contains("memoria") || low.contains("ficha");
+        // Plug-in mora na pasta de dados do app, não no projeto: "o plug-in foi criado"
+        // é afirmação de plug-in, conferida pelo recibo dele, não gravação de arquivo.
+        let about_plugin = low.contains("plug-in") || low.contains("plugin");
         let file_object = ["arquivo", "capítulo", "capitulo", "código", "codigo", "história", "historia"]
             .iter()
             .any(|word| low.contains(word))
             || !paths_in(sentence).is_empty();
-        says(sentence, FILE_CLAIMS) && (file_object || !about_memory_or_records)
+        says(sentence, FILE_CLAIMS)
+            && (file_object || (!about_memory_or_records && !about_plugin))
     })
+}
+
+/// O que ela afirmou sobre plug-in: criar/atualizar, apagar ou ligar/desligar.
+#[derive(PartialEq, Clone, Copy)]
+enum PluginClaim {
+    Write,
+    Delete,
+    Toggle,
+}
+
+fn plugin_claims(reply: &str) -> Vec<PluginClaim> {
+    let mut out = vec![];
+    for sentence in sentences(reply) {
+        let low = sentence.to_lowercase();
+        if !(low.contains("plug-in") || low.contains("plugin")) {
+            continue;
+        }
+        let claim = if ["apaguei", "apagado", "apagada", "deletei", "removi", "removido"]
+            .iter().any(|w| says(sentence, &[w])) {
+            Some(PluginClaim::Delete)
+        } else if ["ativei", "ativado", "ativada", "desativei", "desativado", "desativada", "liguei", "desliguei"]
+            .iter().any(|w| says(sentence, &[w])) {
+            Some(PluginClaim::Toggle)
+        } else if says(sentence, FILE_CLAIMS)
+            || ["atualizei", "atualizado", "atualizada", "importei", "importado", "instalei", "instalado"]
+                .iter().any(|w| says(sentence, &[w])) {
+            Some(PluginClaim::Write)
+        } else {
+            None
+        };
+        if let Some(c) = claim {
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// Recibo de plug-in conferido no disco, na pasta de dados do app.
+fn plugin_receipt_ok(plugins_root: &Path, action: &Action) -> bool {
+    let id = action.target.trim();
+    match action.tool.as_str() {
+        "plugin_create" | "plugin_update" | "plugin_import" => {
+            plugins::verify_on_disk(plugins_root, id).is_ok()
+        }
+        "plugin_delete" => !plugins_root.join(id).exists(),
+        "plugin_set_enabled" => plugins::verify_on_disk(plugins_root, id).is_ok_and(|p| {
+            let want = if action.detail.contains("desativado") { Some(false) }
+                else if action.detail.contains("ativado") { Some(true) } else { None };
+            want.is_none_or(|w| p.enabled == w)
+        }),
+        _ => false,
+    }
 }
 
 fn paths_in(text: &str) -> Vec<String> {
@@ -325,6 +383,7 @@ fn old_path_is_present(path: &str, after: &Snapshot) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub fn unverified_claims(
     root: &Path,
+    plugins_root: &Path,
     request: &str,
     reply: &str,
     actions: &[Action],
@@ -350,10 +409,35 @@ pub fn unverified_claims(
         .cloned()
         .collect();
 
+    // Recibos de plug-in conferidos no disco. Valem para afirmação de plug-in e para
+    // o "pronto" do pedido; não provam arquivo de projeto nenhum.
+    let plugin_ok: Vec<&Action> = ok
+        .iter()
+        .filter(|a| plugin_receipt_ok(plugins_root, a))
+        .copied()
+        .collect();
+    let plugin_write_ok = plugin_ok.iter().any(|a| {
+        matches!(a.tool.as_str(), "plugin_create" | "plugin_update" | "plugin_import")
+    });
+
     let expected = expected_files(request);
     let file_claim = claims_file_write(reply);
     let completion_claim = says(reply, COMPLETION_CLAIMS);
     let mut issues = Vec::new();
+
+    for claim in plugin_claims(reply) {
+        let sustained = match claim {
+            PluginClaim::Write => plugin_write_ok,
+            PluginClaim::Delete => plugin_ok.iter().any(|a| a.tool == "plugin_delete"),
+            PluginClaim::Toggle => plugin_ok.iter().any(|a| a.tool == "plugin_set_enabled"),
+        };
+        if !sustained {
+            push_issue(
+                &mut issues,
+                "ela afirmou ter mexido num plug-in, mas nenhum recibo de plug-in conferido no disco consta nesta tarefa".into(),
+            );
+        }
+    }
 
     if file_claim && verified_writes.is_empty() {
         push_issue(
@@ -362,7 +446,7 @@ pub fn unverified_claims(
         );
     }
 
-    if completion_claim && gate::asks_work(request) && verified_writes.is_empty() && expected.is_empty() {
+    if completion_claim && gate::asks_work(request) && verified_writes.is_empty() && plugin_ok.is_empty() && expected.is_empty() {
         push_issue(
             &mut issues,
             "ela afirmou que terminou um trabalho de produção, mas nenhum arquivo verificado consta nesta tarefa".into(),
@@ -381,6 +465,9 @@ pub fn unverified_claims(
     }
 
     for path in claimed_paths(reply) {
+        if plugin_write_ok && matches!(path.rsplit('/').next(), Some("manifest.json" | "index.html")) {
+            continue;
+        }
         let old_but_present = front && past_writes && old_path_is_present(&path, &after);
         if !path_is_verified(&path, &verified_writes) && !old_but_present && !mentions_pending(reply, &path) {
             push_issue(
@@ -418,7 +505,7 @@ pub fn unverified_claims(
     let read_ok = ok.iter().any(|a| {
         matches!(
             a.tool.as_str(),
-            "read_file" | "read_records" | "search_memory" | "look_workspace" | "list_files"
+            "read_file" | "read_records" | "search_memory" | "look_workspace" | "list_files" | "plugin_read" | "plugin_list"
         )
     });
     if says(reply, READ_CLAIMS) && !read_ok {
@@ -490,6 +577,10 @@ mod tests {
         }
     }
 
+    fn claims(root: &Path, request: &str, reply: &str, actions: &[Action], before: &Snapshot) -> Vec<String> {
+        unverified_claims(root, &root.join("plugins"), request, reply, actions, before, false, false)
+    }
+
     fn write(root: &Path, path: &str, content: &str) {
         let full = root.join(path);
         std::fs::create_dir_all(full.parent().unwrap()).unwrap();
@@ -500,14 +591,12 @@ mod tests {
     fn memoria_nao_prova_capitulo_escrito() {
         let dir = tempfile::tempdir().unwrap();
         let before = snapshot(dir.path());
-        let issues = unverified_claims(
+        let issues = claims(
             dir.path(),
             "escreve o capítulo 1",
             "Prontinho, escrevi o capítulo 1 e atualizei a memória.",
             &[action("update_memory", "Memória")],
             &before,
-            false,
-            false,
         );
         assert!(issues.iter().any(|i| i.contains("nenhuma gravação verificada")), "{issues:?}");
         assert!(!issues.iter().any(|i| i.contains("atualizado a memória")), "{issues:?}");
@@ -519,14 +608,12 @@ mod tests {
         let before = snapshot(dir.path());
         write(dir.path(), "historia/capitulo-01.md", "# Capítulo 1");
         let request = "Crie a estrutura.\n\n[Arquivos esperados]\n- historia/capitulo-01.md\n- historia/biblia-do-mundo.md\n- historia/status-do-projeto.md";
-        let issues = unverified_claims(
+        let issues = claims(
             dir.path(),
             request,
             "Criei os três arquivos: capitulo-01.md, biblia-do-mundo.md e status-do-projeto.md.",
             &[action("write_file", "historia/capitulo-01.md")],
             &before,
-            false,
-            false,
         );
         assert!(issues.iter().any(|i| i.contains("biblia-do-mundo.md")), "{issues:?}");
         assert!(issues.iter().any(|i| i.contains("status-do-projeto.md")), "{issues:?}");
@@ -540,7 +627,7 @@ mod tests {
         write(dir.path(), "historia/capitulo-01.md", "# Capítulo 1");
         write(dir.path(), "historia/biblia-do-mundo.md", "# Bíblia do mundo");
         let request = "Crie.\n\n[Arquivos esperados]\n- historia/capitulo-01.md\n- historia/biblia-do-mundo.md";
-        let issues = unverified_claims(
+        let issues = claims(
             dir.path(),
             request,
             "Criei os dois arquivos e atualizei a memória.",
@@ -550,8 +637,6 @@ mod tests {
                 action("update_memory", "Memória"),
             ],
             &before,
-            false,
-            false,
         );
         assert!(issues.is_empty(), "{issues:?}");
     }
@@ -560,14 +645,12 @@ mod tests {
     fn leitura_teste_e_commit_precisam_de_recibo() {
         let dir = tempfile::tempdir().unwrap();
         let before = snapshot(dir.path());
-        let issues = unverified_claims(
+        let issues = claims(
             dir.path(),
             "revisa e testa",
             "Li tudo, rodei os testes e já está no commit.",
             &[],
             &before,
-            false,
-            false,
         );
         assert_eq!(issues.len(), 3, "{issues:?}");
     }
@@ -578,15 +661,87 @@ mod tests {
         let before = snapshot(dir.path());
         write(dir.path(), "cap1.md", "texto");
         let request = "Crie.\n\n[Arquivos esperados]\n- cap1.md\n- biblia.md";
-        let issues = unverified_claims(
+        let issues = claims(
             dir.path(),
             request,
             "Escrevi cap1.md. Não consegui criar biblia.md; ela ficou pendente.",
             &[action("write_file", "cap1.md")],
             &before,
-            false,
-            false,
         );
         assert!(issues.is_empty(), "{issues:?}");
+    }
+    #[test]
+    fn plugin_criado_com_recibo_nao_gera_falso_positivo() {
+        // Caso real de 31/12/2026: ela criou o plug-in Email, ele apareceu na Central,
+        // e o ledger acusou gravação sem recibo porque plug-in não é arquivo do projeto.
+        let dir = tempfile::tempdir().unwrap();
+        let before = snapshot(dir.path());
+        let manifest: plugins::Manifest = serde_json::from_value(serde_json::json!({
+            "id": "email", "name": "Email", "permissions": ["storage", "notify"]
+        })).unwrap();
+        plugins::create(&dir.path().join("plugins"), &manifest, "<main class=\"screen\">oi</main>").unwrap();
+        let reply = "Pronto, o plug-in Email foi criado com sucesso na Central.                      As permissões declaradas foram storage e notify, e ele já conta com a                      interface em tela cheia seguindo o tema do app.";
+        let issues = claims(
+            dir.path(),
+            "Emma, cria um plug-in pra mim: Email.",
+            reply,
+            &[action("plugin_create", "email"), action("plugin_read", "email")],
+            &before,
+        );
+        assert!(issues.is_empty(), "{issues:?}");
+    }
+
+    #[test]
+    fn plugin_sem_recibo_continua_acusando_e_nao_prova_capitulo() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = snapshot(dir.path());
+        let sem_recibo = claims(
+            dir.path(),
+            "cria um plug-in de email",
+            "Pronto, o plug-in Email foi criado com sucesso na Central.",
+            &[],
+            &before,
+        );
+        assert!(sem_recibo.iter().any(|i| i.contains("plug-in")), "{sem_recibo:?}");
+
+        // Recibo de plug-in não prova capítulo gravado.
+        let manifest: plugins::Manifest = serde_json::from_value(serde_json::json!({
+            "id": "email", "name": "Email", "permissions": ["storage"]
+        })).unwrap();
+        plugins::create(&dir.path().join("plugins"), &manifest, "<main class=\"screen\">oi</main>").unwrap();
+        let misturado = claims(
+            dir.path(),
+            "cria o plug-in e escreve o capítulo",
+            "Criei o plug-in Email e escrevi o capítulo 1.",
+            &[action("plugin_create", "email")],
+            &before,
+        );
+        assert!(misturado.iter().any(|i| i.contains("nenhuma gravação verificada")), "{misturado:?}");
+        assert!(!misturado.iter().any(|i| i.contains("recibo de plug-in")), "{misturado:?}");
+    }
+
+    #[test]
+    fn apagar_e_desligar_plugin_precisam_de_recibo() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = snapshot(dir.path());
+        let root = dir.path().join("plugins");
+        let manifest: plugins::Manifest = serde_json::from_value(serde_json::json!({
+            "id": "email", "name": "Email", "permissions": ["storage"]
+        })).unwrap();
+        plugins::create(&root, &manifest, "<main class=\"screen\">oi</main>").unwrap();
+        plugins::set_enabled(&root, "email", false).unwrap();
+        let mut off = action("plugin_set_enabled", "email");
+        off.detail = "Email desativado".into();
+        let issues = claims(dir.path(), "desativa o email", "Desativei o plug-in Email.", &[off], &before);
+        assert!(issues.is_empty(), "{issues:?}");
+
+        plugins::delete(&root, "email").unwrap();
+        let issues = claims(
+            dir.path(), "apaga o email", "Apaguei o plug-in Email.",
+            &[action("plugin_delete", "email")], &before,
+        );
+        assert!(issues.is_empty(), "{issues:?}");
+        let sem = claims(dir.path(), "apaga o email", "Apaguei o plug-in Email.", &[], &before);
+        assert!(!sem.is_empty(), "{sem:?}");
     }
 }

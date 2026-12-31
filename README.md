@@ -37,7 +37,7 @@ A conferência de frases é por palavras em português e pode errar para os dois
 
 ## Plug-ins
 
-Mini-apps dentro do Lumna. Os ativos moram na Central, ao lado das funcionalidades; o lápis da Central reordena tudo e acende/apaga botões (o botão **Plug-ins** nunca apaga: é a porta de criar, editar e apagar). Na página **Plug-ins** você cria com a Emma (descreve a ideia e ela implanta com `plugin_create`, com recibo da ferramenta como prova), cria na mão, importa/exporta um pacote `.lumna-plugin.json` (`{"format": "lumna-plugin", "manifest": …, "html": …}`), configura, edita e apaga. De fábrica vêm **Lembretes** e **Notícias** (feed RSS configurável); são plug-ins comuns, editáveis e apagáveis.
+Mini-apps dentro do Lumna. Os ativos moram na Central, ao lado das funcionalidades; o lápis da Central reordena tudo e acende/apaga botões (o botão **Plug-ins** nunca apaga: é a porta de criar, editar e apagar). Na página **Plug-ins** você cria com a Emma descrevendo a ideia em fala natural — sem nome de função nem detalhe de código; por dentro ela planeja, cria, corrige apontamentos de qualidade da tela, lê de volta para conferir e só então responde com o que o plug-in faz, o que ele pode acessar e alguma limitação. O recibo da ferramenta, conferido no disco, é a prova que o ledger aceita. Também dá para criar na mão, importa/exporta um pacote `.lumna-plugin.json` (`{"format": "lumna-plugin", "manifest": …, "html": …}`), configura, edita e apaga. De fábrica vêm **Lembretes** e **Notícias** (feed RSS configurável); são plug-ins comuns, editáveis e apagáveis.
 
 Plug-in apagado continua visível e esmaecido na Central, mas não abre e some das ferramentas da Emma; reacende pelo lápis da Central ou na página Plug-ins. As ferramentas declaradas por plug-ins ativos entram no catálogo dela como `plugin_<id>_<nome>` (também dá para chamar com `plugin_call`), e toda chamada fica registrada como ação.
 
@@ -97,7 +97,7 @@ A chave vai para o cofre do sistema. O app não copia o arquivo, e esconde do mo
 
 - O gasto com voz não entra na soma nem no limite do app, só na conta do serviço.
 - Imagem só funciona com modelo que enxerga. PDF funciona com Anthropic e com a API da OpenAI; nos outros serviços compatíveis, a Emma avisa que não abre.
-- Plug-ins e conectores ainda não existem. A Central mostra os dois desligados.
+- Conectores ainda não existem. A Central mostra o botão apagado.
 - A mensagem que cita o nome de um workspace fechado já conta como pedido para abrir. Os arquivos dele continuam aparecendo na Biblioteca.
 - O projeto pode ser clonado de um repositório HTTPS e conectado a um remoto na aba de versões: buscar, puxar e enviar acontecem no aparelho, com o token guardado no cofre do sistema e nunca dentro da pasta. Puxar com mudança sem commit é recusado, merge sem conflito é feito sozinho e conflito é nomeado sem gravar nada. Memória, fichas e arquivos com chave de API ficam fora dos commits. Em um repositório que já era seu, só pedidos feitos no Code viram commit.
 

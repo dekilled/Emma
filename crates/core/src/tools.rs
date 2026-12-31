@@ -223,11 +223,11 @@ fn plugin_defs(installed: &[plugins::Plugin]) -> Vec<ToolDef> {
     let manifest = json!({"type": "object", "description": "Manifesto: id (slug), name, description, icon (emoji), version, permissions (storage/http/notify), settings [{key,label,kind,default}], tools [{name,description,input_schema,action:{kind: storage_get|storage_set|storage_append|storage_delete|http_get|notify, key?, url? com {{settings.x}}/{{input.x}}, title?, body?}}]. Cada ação exige a permissão correspondente declarada."});
     let mut all = vec![
         ToolDef { name: "plugin_list".into(), description: "Lista os plug-ins instalados, ativos ou não, com permissões e ferramentas.".into(), schema: obj(json!({}), json!([])) },
-        ToolDef { name: "plugin_create".into(), description: "Cria um plug-in novo para ele: manifesto + HTML único da tela. A UI roda isolada e recebe o tema do app (variáveis CSS --bg, --card, --text, --dim, --accent, --line) e a ponte window.Lumna: storage.get/set/list/delete, settings(), http(url), notify(titulo, texto) — cada um só com a permissão declarada. Use CSS com essas variáveis para não sair do tema. Só diga que criou depois do recibo desta ferramenta.".into(),
+        ToolDef { name: "plugin_create".into(), description: "Cria um plug-in novo para ele: manifesto + HTML único da tela. A UI roda isolada em tela cheia, transparente sobre o papel de parede, e recebe o tema do app (variáveis CSS --bg, --card, --text, --dim, --accent, --line) e a ponte window.Lumna: storage.get/set/list/delete, settings(), http(url), notify(titulo, texto) — cada um só com a permissão declarada. Monte a tela com as classes do tema (.screen, .hero, .panel, .rows, .chips, .empty, botão .primary): texto solto sem estrutura é entregue de volta com apontamentos para corrigir. Depois de criar, leia de volta com plugin_read antes de responder, e só diga que criou com o recibo desta ferramenta.".into(),
             schema: obj(json!({"manifest": manifest, "html": s("HTML completo da tela do plug-in, com <style> e <script> embutidos")}), json!(["manifest", "html"])) },
         ToolDef { name: "plugin_read".into(), description: "Lê o manifesto e o HTML de um plug-in, para revisar ou atualizar.".into(),
             schema: obj(json!({"id": s("Id do plug-in")}), json!(["id"])) },
-        ToolDef { name: "plugin_update".into(), description: "Atualiza manifesto e/ou HTML de um plug-in existente. O id não muda; dados e configurações ficam.".into(),
+        ToolDef { name: "plugin_update".into(), description: "Atualiza manifesto e/ou HTML de um plug-in existente. O id não muda; dados e configurações ficam. É assim que você corrige apontamentos de qualidade e falhas: mande a tela inteira de novo, já corrigida.".into(),
             schema: obj(json!({"id": s("Id do plug-in"), "manifest": manifest, "html": s("HTML novo completo")}), json!(["id"])) },
         ToolDef { name: "plugin_delete".into(), description: "Apaga um plug-in e os dados dele. Só quando ele pedir.".into(),
             schema: obj(json!({"id": s("Id do plug-in")}), json!(["id"])) },
@@ -272,11 +272,18 @@ fn run_plugin(env: &Env, call: &Call) -> Option<Result<Outcome>> {
             let m: plugins::Manifest = parse(&call.input["manifest"])?;
             let html = call.input["html"].as_str().unwrap_or("");
             let p = plugins::create(root, &m, html)?;
+            let notes = plugins::quality_notes(html);
+            let review = if notes.is_empty() {
+                "A tela passou na revisão de estrutura do tema. Agora leia de volta com plugin_read para conferir o que ficou gravado antes de responder.".to_string()
+            } else {
+                format!("Antes de responder, corrija estes apontamentos de qualidade com plugin_update, mandando a tela inteira de novo: {}. Depois leia de volta com plugin_read.", notes.join("; "))
+            };
             plugin_outcome(p.manifest.id.clone(),
                 format!("Plug-in criado e conferido no disco: {} ({})", p.manifest.name, p.manifest.id),
-                format!("Plug-in \"{}\" criado, ativo e visível na Central. Ferramentas dele para você: {}.",
+                format!("Recibo: plug-in \"{}\" criado, ativo e visível na Central, manifesto e tela conferidos no disco. Permissões: {}. Ferramentas dele para você: {}. {review}",
                     p.manifest.name,
-                    p.manifest.tools.iter().map(|t| format!("plugin_{}_{}", p.manifest.id, t.name)).collect::<Vec<_>>().join(", ")))
+                    if p.manifest.permissions.is_empty() { "nenhuma".into() } else { p.manifest.permissions.join(", ") },
+                    if p.manifest.tools.is_empty() { "nenhuma".into() } else { p.manifest.tools.iter().map(|t| format!("plugin_{}_{}", p.manifest.id, t.name)).collect::<Vec<_>>().join(", ") }))
         })(),
         "plugin_read" => (|| {
             let p = plugins::get(root, &id)?;
@@ -289,8 +296,15 @@ fn run_plugin(env: &Env, call: &Call) -> Option<Result<Outcome>> {
                 Some(parse(&call.input["manifest"])?)
             } else { None };
             let p = plugins::update(root, &id, m.as_ref(), call.input["html"].as_str())?;
+            let html_now = std::fs::read_to_string(root.join(&id).join("index.html")).unwrap_or_default();
+            let notes = plugins::quality_notes(&html_now);
+            let review = if notes.is_empty() {
+                "A tela passou na revisão de estrutura do tema. Leia de volta com plugin_read antes de responder.".to_string()
+            } else {
+                format!("Ainda há apontamentos de qualidade para corrigir com outra atualização: {}.", notes.join("; "))
+            };
             plugin_outcome(id.clone(), format!("Plug-in atualizado e conferido no disco: {}", p.manifest.name),
-                format!("Plug-in \"{}\" atualizado.", p.manifest.name))
+                format!("Recibo: plug-in \"{}\" atualizado e conferido no disco. {review}", p.manifest.name))
         })(),
         "plugin_delete" => plugins::delete(root, &id).map(|name| Outcome {
             target: id.clone(), detail: format!("Plug-in apagado: {name}"),
@@ -325,9 +339,31 @@ fn run_plugin(env: &Env, call: &Call) -> Option<Result<Outcome>> {
     })
 }
 
+/// Falha de plug-in volta como instrução de correção, não só como contagem de falha:
+/// o que aconteceu, que nada foi gravado e como tentar de novo.
+fn plugin_error_hint(tool: &str, error: &str) -> String {
+    let fix = if error.contains("Já existe um plug-in") {
+        "Se é o mesmo plug-in, atualize ele com plugin_update em vez de criar outro; se é um novo de verdade, escolha outro id."
+    } else if error.contains("permissão") || error.contains("declara") {
+        "Declare no manifesto exatamente as permissões que a tela e as ferramentas usam (storage, http, notify) e tente de novo."
+    } else if error.contains("slug") || error.contains("inválido") || error.contains("Inválid") {
+        "Confira os nomes: id do plug-in em letras minúsculas, números e hífen; ferramenta e configuração em letras minúsculas, números e underline."
+    } else if error.contains("Não existe plug-in") {
+        "Liste os plug-ins com plugin_list para ver os ids que existem antes de tentar de novo."
+    } else if error.contains("desativado") {
+        "O plug-in está desativado: ative com plugin_set_enabled se ele quiser usar, ou avise que está desligado."
+    } else {
+        "Corrija o que o erro aponta e tente de novo nesta mesma tarefa."
+    };
+    format!("A ferramenta {tool} falhou: {error} Nada foi criado nem alterado por esta chamada. Como corrigir: {fix} Não diga que ficou pronto sem um recibo de sucesso; se não der para corrigir, conte exatamente o que ficou pendente.")
+}
+
 pub fn run(env: &mut Env, call: &Call) -> Result<Outcome> {
     if let Some(out) = run_plugin(env, call) {
-        return out;
+        return match out {
+            Err(crate::Error(e)) => err(plugin_error_hint(&call.name, &e)),
+            ok => ok,
+        };
     }
     match call.name.as_str() {
         "list_files" => {

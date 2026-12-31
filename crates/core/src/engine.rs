@@ -1044,6 +1044,7 @@ impl Engine {
                         let acts = self.db.actions(id)?;
                         let unverified = ledger::unverified_claims(
                             &root,
+                            &self.plugins_dir,
                             &task.request,
                             &shown,
                             &acts,
@@ -1076,7 +1077,7 @@ impl Engine {
                     // A cópia deixa a fala dela livre para ser trocada logo abaixo.
                     let said = if front && !promised { shown.clone() } else { text.clone() };
                     let past_writes = self.db.has_writes(&task.project_id)?;
-                    let unverified = ledger::unverified_claims(&root, &task.request, &said, &acts, &ledger_before, front, past_writes);
+                    let unverified = ledger::unverified_claims(&root, &self.plugins_dir, &task.request, &said, &acts, &ledger_before, front, past_writes);
                     let facts = Facts {
                         request: &task.request,
                         reply: &said,
