@@ -355,7 +355,18 @@ function ProviderCard({ p, boot, reload, onAsk, active }: { p: Provider; boot: B
   const [v, setV] = useState(p);
   const [key, setKey] = useState("");
   const [model, setModel] = useState<Model>();
+  const [test, setTest] = useState<{ busy?: boolean; ok?: string; error?: string }>({});
   const { run, note } = useSave(reload);
+  async function testar() {
+    setTest({ busy: true });
+    try {
+      const { has_key: _, ...provider } = v;
+      const r = await call<{ message: string }>("provider_test", { provider, key });
+      setTest({ ok: r.message });
+    } catch (e) {
+      setTest({ error: String(e) });
+    }
+  }
   const models = boot.models.filter((m) => m.provider_id === p.id);
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -375,19 +386,22 @@ function ProviderCard({ p, boot, reload, onAsk, active }: { p: Provider; boot: B
         <div className="grid">
           <Field label="Nome"><input value={v.name} placeholder="Venice, OpenRouter, Ollama" onChange={(e) => setV({ ...v, name: e.target.value })} /></Field>
           <Field label="Tipo">
-            <select value={v.kind} onChange={(e) => setV({ ...v, kind: e.target.value, ...VOICES[e.target.value] })}>
+            <select value={v.kind} onChange={(e) => setV({ ...v, kind: e.target.value, ...VOICES[e.target.value], ...(e.target.value === "anthropic" && (!v.base_url.trim() || v.base_url.trim() === "https://") ? { base_url: "https://api.anthropic.com" } : {}) })}>
               <option value="anthropic">Anthropic</option>
               <option value="openai">Compatível com OpenAI</option>
               {Object.entries(VOICES).map(([k, s]) => <option key={k} value={k}>{s.name} (só voz)</option>)}
             </select>
           </Field>
         </div>
-        <Field label="Endereço da API" hint={v.kind === "openai" ? "Até antes de /chat/completions, em geral terminando em /v1." : undefined}>
+        <Field label="Endereço da API" hint={v.kind === "openai" ? "Até antes de /chat/completions, em geral terminando em /v1." : v.kind === "anthropic" ? "Use https://api.anthropic.com. Se colar com /v1 no fim, o app ajusta sozinho." : undefined}>
           <input inputMode="url" value={v.base_url} onChange={(e) => setV({ ...v, base_url: e.target.value })} />
         </Field>
         <Field label="Chave de API" hint={v.kind === "elevenlabs" ? "Ao criar a chave, libere Texto para fala, Fala para texto e a leitura de Vozes." : undefined}><input type="password" autoComplete="off" value={key} placeholder={p.has_key ? "Guardada. Digite para trocar" : "Cole a chave aqui"} onChange={(e) => setKey(e.target.value)} /></Field>
         {note}
+        {test.ok && <p className="form-ok" role="status">{test.ok}</p>}
+        {test.error && <p className="form-error" role="alert">{test.error}</p>}
         <div className="buttons">
+          {!VOICES[v.kind] && <button type="button" onClick={testar} disabled={test.busy}>{test.busy ? "Testando..." : "Testar conexão"}</button>}
           {p.id && <button type="button" className="danger" onClick={() => onAsk({ text: `Remover ${p.name} e apagar a chave deste aparelho?`, yes: "Remover provedor", run: () => run(() => call("delete", { table: "providers", id: p.id })) })}>Remover</button>}
           <button className="primary">Salvar provedor</button>
         </div>

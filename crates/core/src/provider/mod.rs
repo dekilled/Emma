@@ -68,11 +68,131 @@ impl Failure {
 
 pub type Sink<'a> = &'a (dyn Fn(Delta) + Send + Sync);
 
+/// O endereço que a pessoa cola nem sempre é a base que a biblioteca espera.
+/// Na Anthropic ela acrescenta `/v1/messages`; quem cadastra `.../v1` (o costume
+/// dos serviços compatíveis com OpenAI) acabava em `/v1/v1/messages` e tomava 404.
+/// Aqui qualquer forma comum vira a base certa, e o domínio oficial da Anthropic
+/// manda no formato mesmo se o tipo foi cadastrado como compatível com OpenAI.
+pub(crate) fn normalize(kind: &str, base_url: &str) -> (String, String) {
+    let mut url = base_url.trim().trim_end_matches('/').to_string();
+    if !url.contains("://") && !url.is_empty() {
+        url = format!("https://{url}");
+    }
+    let host = url.split("://").nth(1).unwrap_or("").split(['/', ':', '?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    let anthropic = kind == "anthropic" || host == "api.anthropic.com";
+    // Tira query/fragmento colados por engano; a rota é montada pelo app.
+    if let Some(at) = url.find(['?', '#']) {
+        url.truncate(at);
+    }
+    url = url.trim_end_matches('/').to_string();
+    if anthropic {
+        loop {
+            let lower = url.to_ascii_lowercase();
+            let cut = ["/v1/messages", "/v1/chat/completions", "/chat/completions", "/messages", "/v1"]
+                .iter()
+                .find(|s| lower.ends_with(**s))
+                .map(|s| url.len() - s.len());
+            match cut {
+                Some(at) if at > url.find("://").map(|i| i + 3).unwrap_or(0) => {
+                    url.truncate(at);
+                    url = url.trim_end_matches('/').to_string();
+                }
+                _ => break,
+            }
+        }
+        if url.is_empty() || url == "https://" {
+            url = "https://api.anthropic.com".into();
+        }
+        ("anthropic".into(), url)
+    } else {
+        for suffix in ["/chat/completions"] {
+            if url.to_ascii_lowercase().ends_with(suffix) {
+                url.truncate(url.len() - suffix.len());
+            }
+        }
+        (kind.to_string(), url.trim_end_matches('/').to_string())
+    }
+}
+
+pub(crate) fn route(kind: &str, base_url: &str) -> String {
+    let (kind, base) = normalize(kind, base_url);
+    if kind == "anthropic" {
+        format!("POST {base}/v1/messages")
+    } else {
+        format!("POST {base}/chat/completions")
+    }
+}
+
+/// Testa a conexão sem mandar mensagem: lista os modelos do provedor.
+/// Devolve a rota tentada (sem a chave) para a pessoa conferir o endereço.
+pub async fn test_connection(kind: &str, base_url: &str, key: &str) -> Result<String, String> {
+    let (kind, base) = normalize(kind, base_url);
+    let (url, route) = if kind == "anthropic" {
+        (format!("{base}/v1/models"), format!("GET {base}/v1/models"))
+    } else {
+        (format!("{base}/models"), format!("GET {base}/models"))
+    };
+    let http = http_builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("Não foi possível iniciar a conexão segura: {e}"))?;
+    let mut rb = http.get(&url);
+    if kind == "anthropic" {
+        rb = rb.header("x-api-key", key).header("anthropic-version", "2023-06-01");
+    } else if !key.is_empty() {
+        rb = rb.bearer_auth(key);
+    }
+    let resp = rb.send().await.map_err(|e| format!("Sem conexão com o provedor em {route}: {}", e.without_url()))?;
+    let status = resp.status().as_u16();
+    let raw = resp.text().await.unwrap_or_default();
+    if status >= 400 {
+        return Err(format!("{} [{status}] em {route}: {}", status_hint(status), openai::error_text(&raw)));
+    }
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let n = v["data"].as_array().map(|a| a.len()).unwrap_or(0);
+    Ok(if n > 0 {
+        format!("Conexão funcionando em {route}. O provedor listou {n} modelo(s).")
+    } else {
+        format!("Conexão funcionando em {route}.")
+    })
+}
+
 pub async fn turn(kind: &str, req: Request<'_>, on: Sink<'_>) -> Result<Reply, Failure> {
-    match kind {
+    let (kind, base_url) = normalize(kind, req.base_url);
+    let req = Request { base_url: &base_url, ..req };
+    match kind.as_str() {
         "anthropic" => claude::turn(req, on).await,
         "openai" => openai::turn(req, on).await,
         k => Err(Failure::new(format!("Tipo de provedor desconhecido: {k}"), false)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endereco_anthropic_em_qualquer_forma_vira_a_mesma_rota() {
+        for given in [
+            "https://api.anthropic.com",
+            "https://api.anthropic.com/",
+            "https://api.anthropic.com/v1",
+            "https://api.anthropic.com/v1/",
+            "https://api.anthropic.com/v1/messages",
+            "api.anthropic.com/v1",
+        ] {
+            assert_eq!(normalize("anthropic", given), ("anthropic".into(), "https://api.anthropic.com".into()), "{given}");
+            assert_eq!(route("anthropic", given), "POST https://api.anthropic.com/v1/messages", "{given}");
+        }
+        // Cadastrado como compatível com OpenAI, mas o domínio é o da Anthropic.
+        assert_eq!(normalize("openai", "https://api.anthropic.com/v1").0, "anthropic");
+        // Gateway com prefixo próprio continua com o prefixo.
+        assert_eq!(normalize("anthropic", "https://gw.exemplo.com/claude/v1").1, "https://gw.exemplo.com/claude");
+        // Google e afins não mudam.
+        assert_eq!(
+            normalize("openai", "https://generativelanguage.googleapis.com/v1beta/openai/"),
+            ("openai".into(), "https://generativelanguage.googleapis.com/v1beta/openai".into())
+        );
     }
 }
 

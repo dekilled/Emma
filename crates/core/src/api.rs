@@ -3,7 +3,7 @@
 use crate::db::new_id;
 use crate::engine::Start;
 use crate::model::*;
-use crate::{emma, err, files, git, keys, library, media, memory, mirror, plugins, preview, voice, Engine, Error, Result};
+use crate::{emma, err, files, git, keys, library, media, memory, mirror, plugins, preview, provider, voice, Engine, Error, Result};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -327,7 +327,9 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
         }
         "provider_save" => {
             let mut p: Provider = de(&a["provider"])?;
-            p.base_url = p.base_url.trim().trim_end_matches('/').into();
+            // Endereço da Anthropic colado com /v1 (ou /v1/messages) vira a base certa,
+            // senão a biblioteca monta /v1/v1/messages e o provedor responde 404.
+            (p.kind, p.base_url) = provider::normalize(&p.kind, &p.base_url);
             if p.name.trim().is_empty() || !(p.base_url.starts_with("https://") || p.base_url.starts_with("http://")) {
                 return err("Preencha o nome e um endereço que comece com https:// ou http://.");
             }
@@ -346,6 +348,31 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
             }
             db.save_provider(&p)?;
             json!(p)
+        }
+        "provider_test" => {
+            let mut p: Provider = de(&a["provider"])?;
+            (p.kind, p.base_url) = provider::normalize(&p.kind, &p.base_url);
+            if !(p.base_url.starts_with("https://") || p.base_url.starts_with("http://")) {
+                return err("Preencha o endereço da API para testar.");
+            }
+            let typed = a["key"].as_str().map(str::trim).filter(|k| !k.is_empty());
+            let key = match typed {
+                Some(k) => k.to_string(),
+                None if !p.id.is_empty() => {
+                    // A chave guardada só vai para o endereço já salvo.
+                    if let Ok(old) = db.provider(&p.id) {
+                        if provider::normalize(&old.kind, &old.base_url).1 != p.base_url {
+                            return err("O endereço mudou. Digite a chave de novo para testar nele.");
+                        }
+                    }
+                    e.secrets.get(&p.id)?.unwrap_or_default()
+                }
+                None => String::new(),
+            };
+            if key.is_empty() && p.kind == "anthropic" {
+                return err("Cole a chave de API para testar a conexão.");
+            }
+            json!({"message": e.rt.block_on(provider::test_connection(&p.kind, &p.base_url, &key)).map_err(Error)?})
         }
         "providers_import" => keys::import(e, s(a, "text")?)?,
         "providers_template" => json!(keys::TEMPLATE),
