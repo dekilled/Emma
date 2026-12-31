@@ -35,6 +35,41 @@ Ao trocar de área pelos pontinhos, um aviso diz onde a conversa ficou e tem um 
 
 A conferência de frases é por palavras em português e pode errar para os dois lados. O registro de ações embaixo de cada resposta vem do app, não do modelo.
 
+## Plug-ins
+
+Mini-apps dentro do Lumna, acessíveis pela Central. Você cria na mão em Personalização > Plug-ins, ou pede pra Emma no Chat ("cria um plug-in de…"): ela usa `plugin_create` com um manifesto + um HTML único, e o recibo da ferramenta é a prova — como no resto do app, ela não afirma sem ter feito. De fábrica vêm **Lembretes** e **Notícias** (feed RSS configurável); são plug-ins comuns, editáveis e apagáveis.
+
+Em Personalização dá para ativar/desativar, configurar (formulário gerado do manifesto) e apagar com os dados. Plug-in desativado some da Central e das ferramentas da Emma. As ferramentas declaradas por plug-ins ativos entram no catálogo dela como `plugin_<id>_<nome>` (também dá para chamar com `plugin_call`), e toda chamada fica registrada como ação.
+
+A tela do plug-in roda isolada (iframe sandbox, sem acesso ao app, às chaves ou aos seus arquivos) e recebe o tema: variáveis CSS `--bg`, `--card`, `--raise`, `--line`, `--text`, `--dim`, `--accent`, `--on-moon`, `--font`. A ponte é `window.Lumna`, mediada por permissão declarada no manifesto:
+
+- `storage` — `Lumna.storage.get/set/list/delete`: dados próprios do plug-in (até 1 MB).
+- `http` — `Lumna.http(url)`: GET pelo lado nativo (sem CORS), só http/https público, resposta até 2 MB.
+- `notify` — `Lumna.notify(titulo, texto)`: notificação do sistema.
+- `Lumna.settings()`: as configurações atuais (não precisa de permissão).
+
+Manifesto (exemplo completo):
+
+```json
+{
+  "id": "lembretes", "name": "Lembretes", "icon": "⏰", "version": "1.0.0",
+  "description": "Lista de lembretes com horário.",
+  "permissions": ["storage", "notify"],
+  "settings": [{"key": "feed_url", "label": "URL do feed", "kind": "text", "default": "https://exemplo.com/rss"}],
+  "tools": [
+    {"name": "add_reminder", "description": "Adiciona um lembrete com texto e horário ISO.",
+     "input_schema": {"type": "object", "properties": {"text": {"type": "string"}, "at": {"type": "string"}}, "required": ["text", "at"]},
+     "action": {"kind": "storage_append", "key": "reminders"}},
+    {"name": "latest", "description": "Busca o feed configurado.",
+     "input_schema": {"type": "object", "properties": {}},
+     "action": {"kind": "http_get", "url": "{{settings.feed_url}}"}}
+  ]
+}
+```
+
+Ações declarativas das ferramentas: `storage_get`, `storage_set`, `storage_append`, `storage_delete` (com `key`), `http_get` (com `url`, aceita `{{settings.x}}` e `{{input.x}}`) e `notify` (com `title`/`body`). Cada ação exige a permissão correspondente declarada; o app valida manifesto, tamanhos (HTML até 512 KB) e ids antes de gravar. Os plug-ins moram na pasta de dados do app (`plugins/<id>/`: `manifest.json`, `index.html`, `data.json`, `state.json`).
+
+
 ## Importar provedor
 
 Em Configurações, "Importar provedor" lê um arquivo `.md` ou `.xml`, e "Salvar arquivo modelo" cria um para preencher:

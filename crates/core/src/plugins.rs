@@ -1,0 +1,543 @@
+//! Plug-ins do Lumna: manifesto + HTML único, guardados na pasta de dados do app.
+//! A UI roda em iframe sandbox na tela; aqui ficam validação, storage, HTTP e o
+//! dispatch das ferramentas declaradas — é este recibo que a Emma cita, nunca a palavra dela.
+
+use crate::{err, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+
+pub const PERMISSIONS: [&str; 3] = ["storage", "http", "notify"];
+const MAX_HTML: usize = 512 * 1024;
+const MAX_MANIFEST: usize = 64 * 1024;
+const MAX_DATA: usize = 1024 * 1024;
+const MAX_HTTP: usize = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingField {
+    pub key: String,
+    pub label: String,
+    #[serde(default = "text_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub default: Value,
+}
+fn text_kind() -> String { "text".into() }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginTool {
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub input_schema: Value,
+    /// Ação declarativa: {kind: storage_get|storage_set|storage_append|storage_delete|http_get|notify, ...}
+    pub action: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Manifest {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "puzzle")]
+    pub icon: String,
+    #[serde(default = "one")]
+    pub version: String,
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    #[serde(default)]
+    pub settings: Vec<SettingField>,
+    #[serde(default)]
+    pub tools: Vec<PluginTool>,
+}
+fn puzzle() -> String { "🧩".into() }
+fn one() -> String { "1.0.0".into() }
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Plugin {
+    pub manifest: Manifest,
+    pub enabled: bool,
+    pub settings: Value,
+}
+
+fn slug_ok(id: &str) -> bool {
+    (2..=41).contains(&id.len())
+        && id.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+fn tool_ok(name: &str) -> bool {
+    (2..=41).contains(&name.len())
+        && name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn action_permission(kind: &str) -> Option<&'static str> {
+    match kind {
+        "storage_get" | "storage_set" | "storage_append" | "storage_delete" => Some("storage"),
+        "http_get" => Some("http"),
+        "notify" => Some("notify"),
+        _ => None,
+    }
+}
+
+pub fn validate(m: &Manifest, html: &str) -> Result<()> {
+    if !slug_ok(&m.id) {
+        return err("O id do plug-in precisa ser um slug: letras minúsculas, números e hífen, de 2 a 41 caracteres.");
+    }
+    if m.name.trim().is_empty() || m.name.chars().count() > 60 {
+        return err("O plug-in precisa de um nome de até 60 caracteres.");
+    }
+    if m.description.chars().count() > 300 || m.icon.chars().count() > 8 {
+        return err("Descrição de até 300 caracteres e ícone curto (um emoji).");
+    }
+    if html.trim().is_empty() || html.len() > MAX_HTML {
+        return err("A UI do plug-in é um HTML único, não vazio, de até 512 KB.");
+    }
+    if serde_json::to_string(m)?.len() > MAX_MANIFEST {
+        return err("O manifesto passou de 64 KB.");
+    }
+    for p in &m.permissions {
+        if !PERMISSIONS.contains(&p.as_str()) {
+            return err(format!("Permissão desconhecida: {p}. As que existem: {}.", PERMISSIONS.join(", ")));
+        }
+    }
+    let mut keys = vec![];
+    for f in &m.settings {
+        if !tool_ok(&f.key) || f.label.trim().is_empty() || !matches!(f.kind.as_str(), "text" | "number" | "boolean" | "select") {
+            return err(format!("Configuração inválida: {} (key slug_com_underline, label e tipo text/number/boolean/select).", f.key));
+        }
+        if keys.contains(&f.key) {
+            return err(format!("Configuração repetida: {}", f.key));
+        }
+        keys.push(f.key.clone());
+    }
+    let mut names = vec![];
+    for t in &m.tools {
+        if !tool_ok(&t.name) || t.description.trim().is_empty() {
+            return err(format!("Ferramenta inválida: {} (nome slug_com_underline e descrição).", t.name));
+        }
+        if names.contains(&t.name) {
+            return err(format!("Ferramenta repetida: {}", t.name));
+        }
+        names.push(t.name.clone());
+        let kind = t.action["kind"].as_str().unwrap_or("");
+        let Some(perm) = action_permission(kind) else {
+            return err(format!("Ação desconhecida na ferramenta {}: {kind}. Use storage_get, storage_set, storage_append, storage_delete, http_get ou notify.", t.name));
+        };
+        if !m.permissions.iter().any(|p| p == perm) {
+            return err(format!("A ferramenta {} usa {kind}, mas o manifesto não declara a permissão {perm}.", t.name));
+        }
+        if kind.starts_with("storage_") && t.action["key"].as_str().is_none_or(|k| k.trim().is_empty()) {
+            return err(format!("A ferramenta {} precisa de action.key.", t.name));
+        }
+        if kind == "http_get" && t.action["url"].as_str().is_none_or(|u| u.trim().is_empty()) {
+            return err(format!("A ferramenta {} precisa de action.url.", t.name));
+        }
+    }
+    Ok(())
+}
+
+fn dir_of(root: &Path, id: &str) -> Result<PathBuf> {
+    if !slug_ok(id) {
+        return err(format!("Id de plug-in inválido: {id}"));
+    }
+    Ok(root.join(id))
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct State {
+    #[serde(default = "yes")]
+    enabled: bool,
+    #[serde(default)]
+    settings: Map<String, Value>,
+}
+fn yes() -> bool { true }
+
+fn read_state(dir: &Path) -> State {
+    std::fs::read_to_string(dir.join("state.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+fn write_state(dir: &Path, s: &State) -> Result<()> {
+    std::fs::write(dir.join("state.json"), serde_json::to_string_pretty(s)?)?;
+    Ok(())
+}
+
+fn merged_settings(m: &Manifest, s: &State) -> Value {
+    let mut out = Map::new();
+    for f in &m.settings {
+        out.insert(f.key.clone(), s.settings.get(&f.key).cloned().unwrap_or_else(|| f.default.clone()));
+    }
+    Value::Object(out)
+}
+
+pub fn list(root: &Path) -> Result<Vec<Plugin>> {
+    ensure_seeded(root)?;
+    let mut out = vec![];
+    let Ok(entries) = std::fs::read_dir(root) else { return Ok(out) };
+    for e in entries.flatten() {
+        let dir = e.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(dir.join("manifest.json")) else { continue };
+        let Ok(manifest) = serde_json::from_str::<Manifest>(&text) else { continue };
+        let state = read_state(&dir);
+        out.push(Plugin { settings: merged_settings(&manifest, &state), enabled: state.enabled, manifest });
+    }
+    out.sort_by(|a, b| a.manifest.name.to_lowercase().cmp(&b.manifest.name.to_lowercase()));
+    Ok(out)
+}
+
+pub fn get(root: &Path, id: &str) -> Result<Plugin> {
+    list(root)?.into_iter().find(|p| p.manifest.id == id).ok_or_else(|| crate::Error(format!("Não existe plug-in com id \"{id}\".")))
+}
+
+pub fn html(root: &Path, id: &str) -> Result<String> {
+    let p = get(root, id)?;
+    if !p.enabled {
+        return err(format!("O plug-in \"{}\" está desativado em Personalização.", p.manifest.name));
+    }
+    Ok(std::fs::read_to_string(dir_of(root, id)?.join("index.html"))?)
+}
+
+pub fn create(root: &Path, manifest: &Manifest, html: &str) -> Result<Plugin> {
+    validate(manifest, html)?;
+    let dir = dir_of(root, &manifest.id)?;
+    if dir.join("manifest.json").exists() {
+        return err(format!("Já existe um plug-in com id \"{}\". Use plugin_update para mudar ele.", manifest.id));
+    }
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("manifest.json"), serde_json::to_string_pretty(manifest)?)?;
+    std::fs::write(dir.join("index.html"), html)?;
+    write_state(&dir, &State { enabled: true, settings: Map::new() })?;
+    // Recibo: relê do disco antes de dizer que existe.
+    get(root, &manifest.id)
+}
+
+pub fn update(root: &Path, id: &str, manifest: Option<&Manifest>, html: Option<&str>) -> Result<Plugin> {
+    let current = get(root, id)?;
+    let dir = dir_of(root, id)?;
+    let new_manifest = manifest.cloned().unwrap_or_else(|| current.manifest.clone());
+    if new_manifest.id != id {
+        return err("O id do plug-in não muda numa atualização.");
+    }
+    let new_html = match html {
+        Some(h) => h.to_string(),
+        None => std::fs::read_to_string(dir.join("index.html"))?,
+    };
+    validate(&new_manifest, &new_html)?;
+    std::fs::write(dir.join("manifest.json"), serde_json::to_string_pretty(&new_manifest)?)?;
+    std::fs::write(dir.join("index.html"), &new_html)?;
+    get(root, id)
+}
+
+pub fn delete(root: &Path, id: &str) -> Result<String> {
+    let p = get(root, id)?;
+    std::fs::remove_dir_all(dir_of(root, id)?)?;
+    Ok(p.manifest.name)
+}
+
+pub fn set_enabled(root: &Path, id: &str, enabled: bool) -> Result<Plugin> {
+    get(root, id)?;
+    let dir = dir_of(root, id)?;
+    let mut s = read_state(&dir);
+    s.enabled = enabled;
+    write_state(&dir, &s)?;
+    get(root, id)
+}
+
+pub fn set_settings(root: &Path, id: &str, values: &Value) -> Result<Plugin> {
+    let p = get(root, id)?;
+    let dir = dir_of(root, id)?;
+    let mut s = read_state(&dir);
+    let Some(obj) = values.as_object() else { return err("Configurações precisam vir como objeto.") };
+    for f in &p.manifest.settings {
+        if let Some(v) = obj.get(&f.key) {
+            s.settings.insert(f.key.clone(), v.clone());
+        }
+    }
+    write_state(&dir, &s)?;
+    get(root, id)
+}
+
+// ---- Storage próprio do plug-in (data.json) ----
+
+fn read_data(dir: &Path) -> Map<String, Value> {
+    std::fs::read_to_string(dir.join("data.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+fn write_data(dir: &Path, data: &Map<String, Value>) -> Result<()> {
+    let text = serde_json::to_string(data)?;
+    if text.len() > MAX_DATA {
+        return err("Os dados deste plug-in passaram de 1 MB. Nada foi gravado.");
+    }
+    std::fs::write(dir.join("data.json"), text)?;
+    Ok(())
+}
+
+fn need(p: &Plugin, perm: &str) -> Result<()> {
+    if p.manifest.permissions.iter().any(|x| x == perm) {
+        Ok(())
+    } else {
+        err(format!("O plug-in \"{}\" não tem a permissão {perm}. Ela é declarada no manifesto.", p.manifest.name))
+    }
+}
+
+pub fn storage(root: &Path, id: &str, op: &str, key: &str, value: Option<Value>) -> Result<Value> {
+    let p = get(root, id)?;
+    if !p.enabled {
+        return err(format!("O plug-in \"{}\" está desativado.", p.manifest.name));
+    }
+    need(&p, "storage")?;
+    if key.trim().is_empty() || key.len() > 120 {
+        return err("Chave de storage vazia ou longa demais.");
+    }
+    let dir = dir_of(root, id)?;
+    let mut data = read_data(&dir);
+    match op {
+        "get" => Ok(data.get(key).cloned().unwrap_or(Value::Null)),
+        "list" => Ok(json!(data.keys().collect::<Vec<_>>())),
+        "set" => {
+            data.insert(key.into(), value.unwrap_or(Value::Null));
+            write_data(&dir, &data)?;
+            Ok(json!({"ok": true, "key": key}))
+        }
+        "append" => {
+            let entry = data.entry(key.to_string()).or_insert_with(|| json!([]));
+            let Some(list) = entry.as_array_mut() else { return err(format!("\"{key}\" não é uma lista.")) };
+            list.push(value.unwrap_or(Value::Null));
+            let n = list.len();
+            write_data(&dir, &data)?;
+            Ok(json!({"ok": true, "key": key, "items": n}))
+        }
+        "delete" => {
+            let existed = data.remove(key).is_some();
+            write_data(&dir, &data)?;
+            Ok(json!({"ok": true, "key": key, "existed": existed}))
+        }
+        _ => err(format!("Operação de storage desconhecida: {op}")),
+    }
+}
+
+// ---- HTTP pelo lado nativo ----
+
+pub fn http_get(url: &str) -> Result<Value> {
+    let parsed = reqwest::Url::parse(url).map_err(|_| crate::Error(format!("URL inválida: {url}")))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return err("Só http e https.");
+    }
+    let host = parsed.host_str().unwrap_or("");
+    let private = host == "localhost"
+        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| match ip {
+            std::net::IpAddr::V4(v) => v.is_private() || v.is_loopback() || v.is_link_local(),
+            std::net::IpAddr::V6(v) => v.is_loopback(),
+        });
+    if private {
+        return err("Plug-in não acessa endereços da rede local.");
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .user_agent("Lumna/0.4 (plug-in)")
+        .build()
+        .map_err(|e| crate::Error(format!("HTTP: {e}")))?;
+    let resp = client.get(parsed).send().map_err(|e| crate::Error(format!("Não consegui buscar {url}: {e}")))?;
+    let status = resp.status().as_u16();
+    let bytes = resp.bytes().map_err(|e| crate::Error(format!("HTTP: {e}")))?;
+    if bytes.len() > MAX_HTTP {
+        return err("A resposta passou de 2 MB.");
+    }
+    Ok(json!({"status": status, "body": String::from_utf8_lossy(&bytes)}))
+}
+
+// ---- Chamada de ferramenta declarada ----
+
+fn fill(template: &str, input: &Value, settings: &Value) -> String {
+    let mut out = template.to_string();
+    for (prefix, src) in [("input", input), ("settings", settings)] {
+        if let Some(obj) = src.as_object() {
+            for (k, v) in obj {
+                let text = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
+                out = out.replace(&format!("{{{{{prefix}.{k}}}}}"), &text);
+            }
+        }
+    }
+    out
+}
+
+pub fn call_tool(root: &Path, id: &str, tool: &str, input: &Value) -> Result<Value> {
+    let p = get(root, id)?;
+    if !p.enabled {
+        return err(format!("O plug-in \"{}\" está desativado, então a ferramenta {tool} não roda.", p.manifest.name));
+    }
+    let Some(t) = p.manifest.tools.iter().find(|t| t.name == tool) else {
+        return err(format!("O plug-in \"{}\" não declara a ferramenta {tool}. As dele: {}.", p.manifest.name,
+            p.manifest.tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ")));
+    };
+    let kind = t.action["kind"].as_str().unwrap_or("");
+    let key = t.action["key"].as_str().unwrap_or("");
+    match kind {
+        "storage_get" => storage(root, id, "get", key, None),
+        "storage_list" => storage(root, id, "list", key, None),
+        "storage_set" => storage(root, id, "set", key, Some(input.clone())),
+        "storage_append" => storage(root, id, "append", key, Some(input.clone())),
+        "storage_delete" => storage(root, id, "delete", key, None),
+        "http_get" => {
+            need(&p, "http")?;
+            http_get(&fill(t.action["url"].as_str().unwrap_or(""), input, &p.settings))
+        }
+        "notify" => {
+            need(&p, "notify")?;
+            Ok(json!({"notify": {
+                "title": fill(t.action["title"].as_str().unwrap_or(&p.manifest.name), input, &p.settings),
+                "body": fill(t.action["body"].as_str().unwrap_or(""), input, &p.settings),
+            }}))
+        }
+        _ => err(format!("Ação desconhecida: {kind}")),
+    }
+}
+
+/// Ponte da UI do plug-in (iframe sandbox -> tela -> aqui). Permissão é conferida aqui,
+/// nunca confiando no que o HTML diz de si mesmo.
+pub fn bridge(root: &Path, id: &str, method: &str, params: &Value) -> Result<Value> {
+    let p = get(root, id)?;
+    if !p.enabled {
+        return err(format!("O plug-in \"{}\" está desativado.", p.manifest.name));
+    }
+    match method {
+        "settings.get" => Ok(p.settings.clone()),
+        "storage.get" => storage(root, id, "get", params["key"].as_str().unwrap_or(""), None),
+        "storage.set" => storage(root, id, "set", params["key"].as_str().unwrap_or(""), Some(params["value"].clone())),
+        "storage.list" => storage(root, id, "list", "x", None),
+        "storage.delete" => storage(root, id, "delete", params["key"].as_str().unwrap_or(""), None),
+        "http.get" => {
+            need(&p, "http")?;
+            http_get(params["url"].as_str().unwrap_or(""))
+        }
+        "notify" => {
+            need(&p, "notify")?;
+            Ok(json!({"notify": {"title": params["title"].as_str().unwrap_or(&p.manifest.name), "body": params["body"].as_str().unwrap_or("")}}))
+        }
+        _ => err(format!("Método desconhecido da ponte: {method}")),
+    }
+}
+
+// ---- Exemplos semeados na primeira execução ----
+
+pub fn ensure_seeded(root: &Path) -> Result<()> {
+    std::fs::create_dir_all(root)?;
+    let marker = root.join(".seeded");
+    if marker.exists() {
+        return Ok(());
+    }
+    for (manifest, html) in seeds() {
+        if !dir_of(root, &manifest.id)?.exists() {
+            create(root, &manifest, html)?;
+        }
+    }
+    std::fs::write(marker, "1")?;
+    Ok(())
+}
+
+fn seeds() -> Vec<(Manifest, &'static str)> {
+    vec![
+        (
+            serde_json::from_value(json!({
+                "id": "lembretes", "name": "Lembretes", "icon": "⏰", "version": "1.0.0",
+                "description": "Lista de lembretes com horário. A Emma também pode adicionar e ler.",
+                "permissions": ["storage", "notify"],
+                "settings": [],
+                "tools": [
+                    {"name": "add_reminder", "description": "Adiciona um lembrete com texto e horário (ISO 8601 local, ex. 2026-12-31T18:00).",
+                     "input_schema": {"type": "object", "properties": {"text": {"type": "string"}, "at": {"type": "string"}}, "required": ["text", "at"]},
+                     "action": {"kind": "storage_append", "key": "reminders"}},
+                    {"name": "list_reminders", "description": "Lista os lembretes guardados.",
+                     "input_schema": {"type": "object", "properties": {}},
+                     "action": {"kind": "storage_get", "key": "reminders"}}
+                ]
+            })).unwrap(),
+            include_str!("plugins_seed/lembretes.html"),
+        ),
+        (
+            serde_json::from_value(json!({
+                "id": "noticias", "name": "Notícias", "icon": "📰", "version": "1.0.0",
+                "description": "Feed RSS configurável. A Emma pode buscar as manchetes.",
+                "permissions": ["http", "storage"],
+                "settings": [{"key": "feed_url", "label": "URL do feed RSS", "kind": "text", "default": "https://g1.globo.com/rss/g1/"}],
+                "tools": [
+                    {"name": "latest_news", "description": "Busca o feed RSS configurado e devolve o XML com as manchetes.",
+                     "input_schema": {"type": "object", "properties": {}},
+                     "action": {"kind": "http_get", "url": "{{settings.feed_url}}"}}
+                ]
+            })).unwrap(),
+            include_str!("plugins_seed/noticias.html"),
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest() -> Manifest {
+        serde_json::from_value(json!({
+            "id": "teste", "name": "Teste", "permissions": ["storage"],
+            "tools": [{"name": "guardar", "description": "Guarda", "action": {"kind": "storage_append", "key": "itens"}},
+                      {"name": "ler", "description": "Lê", "action": {"kind": "storage_get", "key": "itens"}}]
+        })).unwrap()
+    }
+
+    #[test]
+    fn valida_manifesto_e_permissoes() {
+        assert!(validate(&manifest(), "<p>oi</p>").is_ok());
+        let mut bad = manifest();
+        bad.id = "../fora".into();
+        assert!(validate(&bad, "<p>oi</p>").is_err());
+        let mut sem_perm = manifest();
+        sem_perm.permissions.clear();
+        assert!(validate(&sem_perm, "<p>oi</p>").is_err());
+        let mut http = manifest();
+        http.tools[0].action = json!({"kind": "http_get", "url": "https://exemplo.com"});
+        assert!(validate(&http, "<p>oi</p>").is_err());
+    }
+
+    #[test]
+    fn cria_chama_e_apaga_com_recibo() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let p = create(root, &manifest(), "<p>oi</p>").unwrap();
+        assert!(p.enabled);
+        assert!(create(root, &manifest(), "<p>oi</p>").is_err());
+        call_tool(root, "teste", "guardar", &json!({"text": "a"})).unwrap();
+        let got = call_tool(root, "teste", "ler", &json!({})).unwrap();
+        assert_eq!(got, json!([{"text": "a"}]));
+        set_enabled(root, "teste", false).unwrap();
+        assert!(call_tool(root, "teste", "ler", &json!({})).is_err());
+        assert!(html(root, "teste").is_err());
+        delete(root, "teste").unwrap();
+        assert!(get(root, "teste").is_err());
+    }
+
+    #[test]
+    fn sementes_nascem_uma_vez() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let all = list(root).unwrap();
+        assert_eq!(all.len(), 2);
+        delete(root, "lembretes").unwrap();
+        assert_eq!(list(root).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn http_recusa_rede_local() {
+        assert!(http_get("http://127.0.0.1:8080/x").is_err());
+        assert!(http_get("file:///etc/passwd").is_err());
+    }
+}

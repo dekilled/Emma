@@ -1,6 +1,9 @@
 package app.lumna.harness
 
 import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -103,6 +106,31 @@ class MainActivity : TauriActivity() {
       } catch (e: IllegalStateException) {
         android.util.Log.w("Lumna", "Sem serviço em segundo plano", e)
       }
+    }
+
+    /** Notificação pedida por um plug-in (permissão conferida no núcleo antes). */
+    @JavascriptInterface
+    fun notify(title: String, body: String) = runOnUiThread {
+      if (Build.VERSION.SDK_INT >= 33 &&
+        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+      }
+      val manager = getSystemService(NotificationManager::class.java)
+      if (Build.VERSION.SDK_INT >= 26) {
+        manager.createNotificationChannel(
+          NotificationChannel("lumna-plugins", "Plug-ins do Lumna", NotificationManager.IMPORTANCE_DEFAULT))
+      }
+      val open = PendingIntent.getActivity(
+        this@MainActivity, 0, Intent(this@MainActivity, MainActivity::class.java),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+      val note = android.app.Notification.Builder(this@MainActivity, "lumna-plugins")
+        .setSmallIcon(android.R.drawable.ic_dialog_info)
+        .setContentTitle(title.take(80))
+        .setContentText(body.take(240))
+        .setContentIntent(open)
+        .setAutoCancel(true)
+        .build()
+      manager.notify((System.currentTimeMillis() % Int.MAX_VALUE).toInt(), note)
     }
 
     @JavascriptInterface

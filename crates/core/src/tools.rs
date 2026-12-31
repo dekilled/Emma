@@ -2,7 +2,7 @@
 
 use crate::db::{new_id, Db};
 use crate::model::*;
-use crate::{err, files, keys, media, memory, mirror, Result};
+use crate::{err, files, keys, media, memory, mirror, plugins, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -11,26 +11,27 @@ use std::path::Path;
 const READ_CHARS: usize = 60_000;
 
 pub struct ToolDef {
-    pub name: &'static str,
-    pub description: &'static str,
+    pub name: String,
+    pub description: String,
     pub schema: Value,
 }
 
 /// Na conversa ela lê, anota e dispara trabalhos; quem grava arquivos é o trabalho em segundo plano.
 /// `skills` são as especialidades que ela pode dar a um trabalho quando a escolha é automática.
-pub fn defs(front: bool, area: &str, closed: bool, skills: &[String]) -> Vec<ToolDef> {
+pub fn defs(front: bool, area: &str, closed: bool, skills: &[String], installed: &[plugins::Plugin]) -> Vec<ToolDef> {
     let mut all = base_defs();
+    all.extend(plugin_defs(installed));
     // De workspace fechado e do Code nada vai para a memória geral.
     all.retain(|t| (t.name != "remember" || !(closed || area == "code")) && (t.name != "look_workspace" || area == "chat"));
     if !front {
         return all;
     }
-    all.retain(|t| !is_write(t.name));
+    all.retain(|t| !is_write(&t.name));
     let s = |d: &str| json!({"type": "string", "description": d});
     let say = s("O que ele lê agora no chat, no seu jeito de falar, em uma a três frases: reaja ao que ele disse, conte como entendeu e o que começou. Não diga que já está pronto");
     all.push(ToolDef {
-        name: "start_work",
-        description: "Começa um trabalho em segundo plano e libera a conversa na hora. É a única forma de criar ou mudar arquivos. O trabalho enxerga esta conversa, a memória, as fichas e os arquivos, e avisa no chat quando terminar.",
+        name: "start_work".into(),
+        description: "Começa um trabalho em segundo plano e libera a conversa na hora. É a única forma de criar ou mudar arquivos. O trabalho enxerga esta conversa, a memória, as fichas e os arquivos, e avisa no chat quando terminar.".into(),
         schema: json!({"type": "object", "properties": {
             "say": say,
             "title": s("Nome curto do trabalho, por exemplo: Escrever o capítulo 2"),
@@ -42,8 +43,8 @@ pub fn defs(front: bool, area: &str, closed: bool, skills: &[String]) -> Vec<Too
         start.schema["properties"]["specialty"] = json!({"type": "string", "enum": skills, "description": "Especialidade que combina com este trabalho. Escolha você, pelo que ele é"});
     }
     all.push(ToolDef {
-        name: "adjust_work",
-        description: "Manda um recado para um trabalho em segundo plano que ainda está rodando, quando ele muda ou completa o pedido.",
+        name: "adjust_work".into(),
+        description: "Manda um recado para um trabalho em segundo plano que ainda está rodando, quando ele muda ou completa o pedido.".into(),
         schema: json!({"type": "object", "properties": {
             "say": s("O que ele lê agora no chat, em uma ou duas frases"),
             "work": s("Código do trabalho, como aparece no contexto"),
@@ -52,8 +53,8 @@ pub fn defs(front: bool, area: &str, closed: bool, skills: &[String]) -> Vec<Too
     });
     if area == "chat" {
         all.push(ToolDef {
-            name: "send_to_code",
-            description: "Manda um prompt para um workspace e o trabalho começa lá, numa conversa nova: no Code se o workspace é do Code, em Projetos se é de Projetos. Só quando ele pedir ou concordar.",
+            name: "send_to_code".into(),
+            description: "Manda um prompt para um workspace e o trabalho começa lá, numa conversa nova: no Code se o workspace é do Code, em Projetos se é de Projetos. Só quando ele pedir ou concordar.".into(),
             schema: json!({"type": "object", "properties": {
                 "say": s("O que ele lê agora no chat: o que você mandou e para onde, em uma a três frases"),
                 "workspace": s("Nome do workspace, como aparece no contexto"),
@@ -62,8 +63,8 @@ pub fn defs(front: bool, area: &str, closed: bool, skills: &[String]) -> Vec<Too
             }, "required": ["say", "workspace", "prompt"], "additionalProperties": false}),
         });
         all.push(ToolDef {
-            name: "make_workspace",
-            description: "Transforma esta conversa em um workspace próprio, com tudo que já tem: arquivos, memória, fichas e a própria conversa. A tela dele muda para lá sozinha. Chame assim que ele pedir ou topar.",
+            name: "make_workspace".into(),
+            description: "Transforma esta conversa em um workspace próprio, com tudo que já tem: arquivos, memória, fichas e a própria conversa. A tela dele muda para lá sozinha. Chame assim que ele pedir ou topar.".into(),
             schema: json!({"type": "object", "properties": {
                 "say": s("O que ele lê agora no chat, em uma a três frases"),
                 "name": s("Nome curto do workspace, tirado da ideia ou escolhido por ele"),
@@ -77,8 +78,8 @@ pub fn defs(front: bool, area: &str, closed: bool, skills: &[String]) -> Vec<Too
         ("resume_work", "Retoma um trabalho pausado, interrompido ou que falhou, do ponto em que parou."),
     ] {
         all.push(ToolDef {
-            name,
-            description,
+            name: name.into(),
+            description: description.into(),
             schema: json!({"type": "object", "properties": {
                 "say": s("O que ele lê agora no chat, em uma ou duas frases"),
                 "work": s("Código do trabalho, como aparece no contexto")
@@ -99,18 +100,18 @@ fn base_defs() -> Vec<ToolDef> {
     let obj = |props: Value, req: Value| json!({"type": "object", "properties": props, "required": req, "additionalProperties": false});
     vec![
         ToolDef {
-            name: "list_files",
-            description: "Lista os arquivos do projeto com o tamanho de cada um.",
+            name: "list_files".into(),
+            description: "Lista os arquivos do projeto com o tamanho de cada um.".into(),
             schema: obj(json!({}), json!([])),
         },
         ToolDef {
-            name: "read_file",
-            description: "Lê um arquivo de texto do projeto, ou mostra uma imagem ou um PDF. Leia antes de continuar, revisar ou depender de um arquivo que não esteja no contexto.",
+            name: "read_file".into(),
+            description: "Lê um arquivo de texto do projeto, ou mostra uma imagem ou um PDF. Leia antes de continuar, revisar ou depender de um arquivo que não esteja no contexto.".into(),
             schema: obj(json!({"path": s("Caminho relativo à pasta do projeto"), "offset": {"type": "integer", "description": "Caractere inicial, para continuar um arquivo longo"}}), json!(["path"])),
         },
         ToolDef {
-            name: "write_file",
-            description: "Grava um arquivo no projeto. É a única forma de um arquivo existir: texto escrito no chat não é salvo. Mande o conteúdo completo e desenvolvido, nunca um resumo no lugar dele. Para textos muito longos, crie o arquivo e continue com mode \"append\".",
+            name: "write_file".into(),
+            description: "Grava um arquivo no projeto. É a única forma de um arquivo existir: texto escrito no chat não é salvo. Mande o conteúdo completo e desenvolvido, nunca um resumo no lugar dele. Para textos muito longos, crie o arquivo e continue com mode \"append\".".into(),
             schema: obj(json!({
                 "path": s("Caminho relativo, com pastas se fizer sentido, por exemplo capitulos/01.md"),
                 "content": s("Conteúdo completo"),
@@ -119,18 +120,18 @@ fn base_defs() -> Vec<ToolDef> {
             }), json!(["path", "content"])),
         },
         ToolDef {
-            name: "edit_file",
-            description: "Troca um trecho exato de um arquivo existente. O trecho precisa aparecer uma única vez.",
+            name: "edit_file".into(),
+            description: "Troca um trecho exato de um arquivo existente. O trecho precisa aparecer uma única vez.".into(),
             schema: obj(json!({"path": s("Caminho relativo"), "old_text": s("Trecho exato atual"), "new_text": s("Trecho novo")}), json!(["path", "old_text", "new_text"])),
         },
         ToolDef {
-            name: "copy_file",
-            description: "Copia um arquivo do projeto para outro lugar dele, sem abrir. Serve para levar um anexo, como uma imagem, para dentro da pasta do app.",
+            name: "copy_file".into(),
+            description: "Copia um arquivo do projeto para outro lugar dele, sem abrir. Serve para levar um anexo, como uma imagem, para dentro da pasta do app.".into(),
             schema: obj(json!({"from": s("Caminho relativo atual"), "to": s("Caminho relativo da cópia, com nome e extensão")}), json!(["from", "to"])),
         },
         ToolDef {
-            name: "update_memory",
-            description: "Atualiza a memória do projeto: é o que permite saber onde paramos depois de fechar o app. Chame sempre que o trabalho avançar ou um combinado mudar. Mande só os campos que mudaram.",
+            name: "update_memory".into(),
+            description: "Atualiza a memória do projeto: é o que permite saber onde paramos depois de fechar o app. Chame sempre que o trabalho avançar ou um combinado mudar. Mande só os campos que mudaram.".into(),
             schema: obj(json!({
                 "status": s("Situação atual do projeto, em poucas frases"),
                 "where_stopped": s("Onde paramos exatamente e qual é o próximo passo"),
@@ -140,8 +141,8 @@ fn base_defs() -> Vec<ToolDef> {
             }), json!([])),
         },
         ToolDef {
-            name: "save_records",
-            description: "Cria ou atualiza fichas na base de dados do projeto: personagens, lugares, objetos, regras do mundo, linha do tempo, decisões técnicas. Uma ficha com a mesma história, tipo e nome é substituída, então mande o conteúdo inteiro.",
+            name: "save_records".into(),
+            description: "Cria ou atualiza fichas na base de dados do projeto: personagens, lugares, objetos, regras do mundo, linha do tempo, decisões técnicas. Uma ficha com a mesma história, tipo e nome é substituída, então mande o conteúdo inteiro.".into(),
             schema: obj(json!({"records": {"type": "array", "items": obj(json!({
                 "story": s("Nome da história a que a ficha pertence, escrito igual nas outras fichas dela. Texto vazio só quando vale para o projeto inteiro"),
                 "kind": s("Tipo, por exemplo personagem, lugar, regra, evento, decisao"),
@@ -150,23 +151,23 @@ fn base_defs() -> Vec<ToolDef> {
             }), json!(["story", "kind", "name", "content"]))}}), json!(["records"])),
         },
         ToolDef {
-            name: "read_records",
-            description: "Lê fichas inteiras da base de dados pelo nome, tipo ou história.",
+            name: "read_records".into(),
+            description: "Lê fichas inteiras da base de dados pelo nome, tipo ou história.".into(),
             schema: obj(json!({"query": s("Parte do nome, do tipo ou da história")}), json!(["query"])),
         },
         ToolDef {
-            name: "search_memory",
-            description: "Procura em todas as conversas, memórias e fichas dos outros workspaces. Use quando ele citar algo que não está no contexto, antes de dizer que não lembra.",
+            name: "search_memory".into(),
+            description: "Procura em todas as conversas, memórias e fichas dos outros workspaces. Use quando ele citar algo que não está no contexto, antes de dizer que não lembra.".into(),
             schema: obj(json!({"query": s("Palavras-chave")}), json!(["query"])),
         },
         ToolDef {
-            name: "remember",
-            description: "Guarda na memória geral, que vale em todas as conversas, ou esquece algo de lá.",
+            name: "remember".into(),
+            description: "Guarda na memória geral, que vale em todas as conversas, ou esquece algo de lá.".into(),
             schema: obj(json!({"add": list("Fatos curtos e completos, um por item"), "forget": list("Itens a esquecer, com o texto igual ao guardado")}), json!([])),
         },
         ToolDef {
-            name: "look_workspace",
-            description: "Analisa um workspace sem mudar nada: sem path, mostra memória, fichas e lista de arquivos; com path, lê o arquivo.",
+            name: "look_workspace".into(),
+            description: "Analisa um workspace sem mudar nada: sem path, mostra memória, fichas e lista de arquivos; com path, lê o arquivo.".into(),
             schema: obj(json!({"workspace": s("Nome do workspace"), "path": s("Arquivo a ler, relativo ao workspace"), "offset": {"type": "integer", "description": "Caractere inicial, para continuar um arquivo longo"}}), json!(["workspace"])),
         },
     ]
@@ -176,7 +177,9 @@ pub fn is_write(tool: &str) -> bool {
     matches!(tool, "write_file" | "edit_file" | "copy_file")
 }
 pub fn changes_something(tool: &str) -> bool {
-    is_write(tool) || matches!(tool, "update_memory" | "save_records" | "remember")
+    is_write(tool)
+        || matches!(tool, "update_memory" | "save_records" | "remember" | "plugin_create" | "plugin_update" | "plugin_delete" | "plugin_set_enabled" | "plugin_call")
+        || (tool.starts_with("plugin_") && !matches!(tool, "plugin_list" | "plugin_read"))
 }
 
 pub fn changed(actions: &[Action]) -> bool {
@@ -190,6 +193,8 @@ pub struct Env<'a> {
     /// Memória em que esta área escreve.
     pub memory: &'a str,
     pub root: &'a Path,
+    /// Pasta dos plug-ins instalados (dados do app, fora dos projetos).
+    pub plugins: &'a Path,
     /// Arquivos-base que não couberam no contexto e ainda não foram lidos nesta tarefa.
     pub unread_base: &'a mut BTreeSet<String>,
 }
@@ -206,10 +211,124 @@ fn parse<T: for<'de> Deserialize<'de>>(v: &Value) -> Result<T> {
 }
 
 pub fn target_of(input: &Value) -> String {
-    input.get("path").or_else(|| input.get("to")).or_else(|| input.get("query")).or_else(|| input.get("workspace")).and_then(Value::as_str).unwrap_or("").to_string()
+    input.get("path").or_else(|| input.get("to")).or_else(|| input.get("query")).or_else(|| input.get("workspace")).or_else(|| input.get("id")).and_then(Value::as_str).unwrap_or("").to_string()
+}
+
+
+/// Plug-ins: gestão e as ferramentas declaradas pelos ativos, como plugin_<id>_<nome>.
+/// Desativado não entra no catálogo. O recibo é a ação registrada, como nas outras.
+fn plugin_defs(installed: &[plugins::Plugin]) -> Vec<ToolDef> {
+    let s = |d: &str| json!({"type": "string", "description": d});
+    let obj = |props: Value, req: Value| json!({"type": "object", "properties": props, "required": req, "additionalProperties": false});
+    let manifest = json!({"type": "object", "description": "Manifesto: id (slug), name, description, icon (emoji), version, permissions (storage/http/notify), settings [{key,label,kind,default}], tools [{name,description,input_schema,action:{kind: storage_get|storage_set|storage_append|storage_delete|http_get|notify, key?, url? com {{settings.x}}/{{input.x}}, title?, body?}}]. Cada ação exige a permissão correspondente declarada."});
+    let mut all = vec![
+        ToolDef { name: "plugin_list".into(), description: "Lista os plug-ins instalados, ativos ou não, com permissões e ferramentas.".into(), schema: obj(json!({}), json!([])) },
+        ToolDef { name: "plugin_create".into(), description: "Cria um plug-in novo para ele: manifesto + HTML único da tela. A UI roda isolada e recebe o tema do app (variáveis CSS --bg, --card, --text, --dim, --accent, --line) e a ponte window.Lumna: storage.get/set/list/delete, settings(), http(url), notify(titulo, texto) — cada um só com a permissão declarada. Use CSS com essas variáveis para não sair do tema. Só diga que criou depois do recibo desta ferramenta.".into(),
+            schema: obj(json!({"manifest": manifest, "html": s("HTML completo da tela do plug-in, com <style> e <script> embutidos")}), json!(["manifest", "html"])) },
+        ToolDef { name: "plugin_read".into(), description: "Lê o manifesto e o HTML de um plug-in, para revisar ou atualizar.".into(),
+            schema: obj(json!({"id": s("Id do plug-in")}), json!(["id"])) },
+        ToolDef { name: "plugin_update".into(), description: "Atualiza manifesto e/ou HTML de um plug-in existente. O id não muda; dados e configurações ficam.".into(),
+            schema: obj(json!({"id": s("Id do plug-in"), "manifest": manifest, "html": s("HTML novo completo")}), json!(["id"])) },
+        ToolDef { name: "plugin_delete".into(), description: "Apaga um plug-in e os dados dele. Só quando ele pedir.".into(),
+            schema: obj(json!({"id": s("Id do plug-in")}), json!(["id"])) },
+        ToolDef { name: "plugin_set_enabled".into(), description: "Ativa ou desativa um plug-in. Desativado some da Central e das suas ferramentas.".into(),
+            schema: obj(json!({"id": s("Id do plug-in"), "enabled": {"type": "boolean"}}), json!(["id", "enabled"])) },
+        ToolDef { name: "plugin_call".into(), description: "Chama uma ferramenta declarada de um plug-in pelo id e nome. As dos plug-ins ativos também aparecem direto como plugin_<id>_<nome>; prefira essas.".into(),
+            schema: obj(json!({"id": s("Id do plug-in"), "tool": s("Nome da ferramenta declarada"), "input": {"type": "object", "description": "Parâmetros da ferramenta"}}), json!(["id", "tool"])) },
+    ];
+    for p in installed.iter().filter(|p| p.enabled) {
+        for t in &p.manifest.tools {
+            let schema = if t.input_schema.is_object() { t.input_schema.clone() } else { obj(json!({}), json!([])) };
+            all.push(ToolDef {
+                name: format!("plugin_{}_{}", p.manifest.id, t.name),
+                description: format!("[Plug-in {}] {}", p.manifest.name, t.description),
+                schema,
+            });
+        }
+    }
+    all
+}
+
+fn plugin_outcome(target: String, detail: String, content: String) -> Result<Outcome> {
+    Ok(Outcome { target, detail, content })
+}
+
+fn run_plugin(env: &Env, call: &Call) -> Option<Result<Outcome>> {
+    let root = env.plugins;
+    let id = call.input["id"].as_str().unwrap_or("").to_string();
+    Some(match call.name.as_str() {
+        "plugin_list" => plugins::list(root).map(|all| {
+            let lines: Vec<String> = all.iter().map(|p| format!(
+                "- {} ({}){}: {} | permissões: {} | ferramentas: {}",
+                p.manifest.name, p.manifest.id, if p.enabled { "" } else { " [desativado]" },
+                p.manifest.description,
+                if p.manifest.permissions.is_empty() { "nenhuma".into() } else { p.manifest.permissions.join(", ") },
+                p.manifest.tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", "),
+            )).collect();
+            Outcome { target: "Plug-ins".into(), detail: format!("{} instalados", all.len()),
+                      content: if lines.is_empty() { "Nenhum plug-in instalado.".into() } else { lines.join("\n") } }
+        }),
+        "plugin_create" => (|| {
+            let m: plugins::Manifest = parse(&call.input["manifest"])?;
+            let html = call.input["html"].as_str().unwrap_or("");
+            let p = plugins::create(root, &m, html)?;
+            plugin_outcome(p.manifest.id.clone(),
+                format!("Plug-in criado e conferido no disco: {} ({})", p.manifest.name, p.manifest.id),
+                format!("Plug-in \"{}\" criado, ativo e visível na Central. Ferramentas dele para você: {}.",
+                    p.manifest.name,
+                    p.manifest.tools.iter().map(|t| format!("plugin_{}_{}", p.manifest.id, t.name)).collect::<Vec<_>>().join(", ")))
+        })(),
+        "plugin_read" => (|| {
+            let p = plugins::get(root, &id)?;
+            let html = std::fs::read_to_string(root.join(&id).join("index.html"))?;
+            plugin_outcome(id.clone(), format!("{} caracteres de HTML", html.chars().count()),
+                format!("Manifesto:\n{}\n\nHTML:\n{}", serde_json::to_string_pretty(&p.manifest)?, html))
+        })(),
+        "plugin_update" => (|| {
+            let m: Option<plugins::Manifest> = if call.input.get("manifest").is_some_and(|v| !v.is_null()) {
+                Some(parse(&call.input["manifest"])?)
+            } else { None };
+            let p = plugins::update(root, &id, m.as_ref(), call.input["html"].as_str())?;
+            plugin_outcome(id.clone(), format!("Plug-in atualizado e conferido no disco: {}", p.manifest.name),
+                format!("Plug-in \"{}\" atualizado.", p.manifest.name))
+        })(),
+        "plugin_delete" => plugins::delete(root, &id).map(|name| Outcome {
+            target: id.clone(), detail: format!("Plug-in apagado: {name}"),
+            content: format!("Plug-in \"{name}\" e os dados dele foram apagados."),
+        }),
+        "plugin_set_enabled" => (|| {
+            let on = call.input["enabled"].as_bool().unwrap_or(true);
+            let p = plugins::set_enabled(root, &id, on)?;
+            plugin_outcome(id.clone(), format!("{} {}", p.manifest.name, if on { "ativado" } else { "desativado" }),
+                format!("Plug-in \"{}\" {}.", p.manifest.name, if on { "ativado" } else { "desativado" }))
+        })(),
+        "plugin_call" => (|| {
+            let tool = call.input["tool"].as_str().unwrap_or("");
+            let input = call.input.get("input").cloned().unwrap_or_else(|| json!({}));
+            let out = plugins::call_tool(root, &id, tool, &input)?;
+            plugin_outcome(format!("{id}/{tool}"), "ferramenta do plug-in executada".into(),
+                serde_json::to_string_pretty(&out)?)
+        })(),
+        other if other.starts_with("plugin_") => (|| {
+            // plugin_<id>_<ferramenta>: o id pode ter hífen, a ferramenta underline.
+            let all = plugins::list(root)?;
+            let found = all.iter().find_map(|p| {
+                other.strip_prefix(&format!("plugin_{}_", p.manifest.id))
+                    .map(|tool| (p.manifest.id.clone(), tool.to_string()))
+            });
+            let Some((pid, tool)) = found else { return err(format!("Ferramenta desconhecida: {other}")) };
+            let out = plugins::call_tool(root, &pid, &tool, &call.input)?;
+            plugin_outcome(format!("{pid}/{tool}"), "ferramenta do plug-in executada".into(),
+                serde_json::to_string_pretty(&out)?)
+        })(),
+        _ => return None,
+    })
 }
 
 pub fn run(env: &mut Env, call: &Call) -> Result<Outcome> {
+    if let Some(out) = run_plugin(env, call) {
+        return out;
+    }
     match call.name.as_str() {
         "list_files" => {
             let mut l = files::list(env.root)?;

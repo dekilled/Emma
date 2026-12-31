@@ -3,6 +3,7 @@ import { readFile } from "@tauri-apps/plugin-fs";
 import { ImagePlus } from "lucide-react";
 import { useState } from "react";
 import { isAndroid } from "./api";
+import { PluginsManage } from "./Plugins";
 
 export type Look = { theme: "dark" | "light" | "auto"; accent: string; wall: string; image?: string; font: string; size: number; control: string; buttons: "fundo" | "transparente" | "cor"; buttonColor: string };
 
@@ -119,7 +120,7 @@ async function shrink(bytes: Uint8Array): Promise<string> {
   return c.toDataURL("image/jpeg", 0.82);
 }
 
-export function LookPage({ look, onChange }: { look: Look; onChange: (l: Look) => void }) {
+export function LookPage({ look, onChange, onError = () => {} }: { look: Look; onChange: (l: Look) => void; onError?: (e: unknown) => void }) {
   const [error, setError] = useState("");
   const set = (p: Partial<Look>) => {
     const next = { ...look, ...p };
@@ -181,6 +182,7 @@ export function LookPage({ look, onChange }: { look: Look; onChange: (l: Look) =
         <div className="slider"><small aria-hidden>A</small><input id="tamanho" type="range" min={13} max={22} value={look.size} onChange={(e) => set({ size: Number(e.target.value) })} /><big aria-hidden>A</big><output>{look.size}</output></div>
       </div>
       {pick("Tamanho dos botões", look.control, Object.keys(CONTROLS), (v) => set({ control: v }))}
+      <PluginsManage onError={onError} />
     </>
   );
 }

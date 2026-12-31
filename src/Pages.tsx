@@ -4,7 +4,7 @@ import { call, LibraryItem, Project } from "./api";
 import { Picture } from "./Files";
 import { Look, Wallpaper } from "./look";
 
-export type PageName = "central" | "list" | "library" | "settings" | "look";
+export type PageName = "central" | "list" | "library" | "settings" | "look" | "plugins";
 
 export const when = (at: string | number) => {
   const d = new Date(at), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / 864e5);
@@ -39,7 +39,7 @@ export function Central({ look, last, busy, onGo, onResume, nav }: { look: Look;
         <div className="page-in">
           <div className="cards">
             {cards.map(([to, name, Icon]) => <button key={to} onClick={() => onGo(to)}><Icon /> {name}</button>)}
-            <button disabled><Puzzle /> Plug-ins <small>ainda não existe</small></button>
+            <button onClick={() => onGo("plugins")}><Puzzle /> Plug-ins</button>
             <button disabled><Cable /> Conectores <small>ainda não existe</small></button>
           </div>
           {last && (

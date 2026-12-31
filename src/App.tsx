@@ -10,6 +10,8 @@ import { Central, Library, Page, PageName, ProjectList, when } from "./Pages";
 import Panel from "./Panel";
 import Preview from "./Preview";
 import { LinkWorkspace, ProjectForm, ProjectMenu, Section, SECTIONS, Settings } from "./Settings";
+import { PluginScreen, PluginsDashboard } from "./Plugins";
+import type { Plugin } from "./api";
 import { Confirm, Prompt, Sheet, useBack } from "./ui";
 
 export type Live = Record<string, { text?: string; activity?: string }>;
@@ -40,6 +42,7 @@ export default function App() {
   const [naming, setNaming] = useState<Conversation>();
   const [ask, setAsk] = useState<{ text: string; yes: string; run: () => void }>();
   const [preview, setPreview] = useState<Opened>();
+  const [plugin, setPlugin] = useState<Plugin>();
   const [reading, setReading] = useState<Opened>();
   const [error, setError] = useState("");
   const [left, setLeft] = useState<Area>();
@@ -462,7 +465,17 @@ export default function App() {
           </Page>
         )}
         {shown === "library" && <Page title="Biblioteca" nav={nav} onBack={() => setPage("central")}><Library projects={boot.projects} onOpen={show} onError={fail} /></Page>}
-        {shown === "look" && <Page title="Personalização" nav={nav} onBack={() => setPage("central")}><LookPage look={look} onChange={setLook} /></Page>}
+        {shown === "look" && <Page title="Personalização" nav={nav} onBack={() => setPage("central")}><LookPage look={look} onChange={setLook} onError={fail} /></Page>}
+        {shown === "plugins" && !plugin && (
+          <Page title="Plug-ins" nav={nav} onBack={() => setPage("central")} onCentral={() => setPage("central")}>
+            <PluginsDashboard onOpen={setPlugin} onManage={() => setPage("look")} onError={fail} />
+          </Page>
+        )}
+        {shown === "plugins" && plugin && (
+          <Page title={`${plugin.manifest.icon} ${plugin.manifest.name}`} nav={nav} onBack={() => setPlugin(undefined)} onCentral={() => { setPlugin(undefined); setPage("central"); }}>
+            <PluginScreen plugin={plugin} onError={fail} />
+          </Page>
+        )}
         {shown === "settings" && (
           <Page title={SECTIONS.find((s) => s.key === section)?.name ?? "Configurações"} nav={nav} onBack={() => (section ? setSection(undefined) : setPage("central"))} onCentral={() => setPage("central")}>
             <Settings boot={boot} section={section} onSection={setSection} reload={reload} onAsk={setAsk} />

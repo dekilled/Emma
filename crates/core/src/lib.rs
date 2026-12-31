@@ -16,6 +16,7 @@ pub mod media;
 pub mod memory;
 pub mod mirror;
 pub mod model;
+pub mod plugins;
 pub mod preview;
 pub mod provider;
 pub mod scene;

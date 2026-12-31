@@ -3,7 +3,7 @@
 use crate::db::new_id;
 use crate::engine::Start;
 use crate::model::*;
-use crate::{emma, err, files, git, keys, library, media, memory, mirror, preview, voice, Engine, Error, Result};
+use crate::{emma, err, files, git, keys, library, media, memory, mirror, plugins, preview, voice, Engine, Error, Result};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -51,6 +51,23 @@ pub fn dispatch(e: &Arc<Engine>, cmd: &str, a: &Value) -> Result<Value> {
             json!({"project": project, "conversation": conversation})
         }
         "library" => json!(library::list(e)?),
+        "plugins_list" => json!(plugins::list(&e.plugins_dir)?),
+        "plugin_html" => json!({"html": plugins::html(&e.plugins_dir, s(a, "id")?)?}),
+        "plugin_create" => {
+            let m: plugins::Manifest = de(&a["manifest"])?;
+            json!(plugins::create(&e.plugins_dir, &m, a["html"].as_str().unwrap_or(""))?)
+        }
+        "plugin_update" => {
+            let m: Option<plugins::Manifest> = if a.get("manifest").is_some_and(|v| !v.is_null()) { Some(de(&a["manifest"])?) } else { None };
+            json!(plugins::update(&e.plugins_dir, s(a, "id")?, m.as_ref(), a["html"].as_str())?)
+        }
+        "plugin_delete" => {
+            plugins::delete(&e.plugins_dir, s(a, "id")?)?;
+            Value::Null
+        }
+        "plugin_set_enabled" => json!(plugins::set_enabled(&e.plugins_dir, s(a, "id")?, a["enabled"].as_bool().unwrap_or(true))?),
+        "plugin_set_settings" => json!(plugins::set_settings(&e.plugins_dir, s(a, "id")?, &a["settings"])?),
+        "plugin_bridge" => plugins::bridge(&e.plugins_dir, s(a, "id")?, s(a, "method")?, &a["params"])?,
         "git_state" => {
             let pid = s(a, "project_id")?;
             let mut state = e.git(pid, git::state)?;

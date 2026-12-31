@@ -1,0 +1,50 @@
+<main>
+  <h1>⏰ Lembretes</h1>
+  <form id="add">
+    <input id="text" placeholder="O que lembrar?" required>
+    <input id="at" type="datetime-local" required>
+    <button>Adicionar</button>
+  </form>
+  <ul id="list"></ul>
+  <p id="empty" class="dim">Nenhum lembrete ainda. Você pode criar aqui ou pedir pra Emma: “me lembra de… às…”.</p>
+</main>
+<script>
+let items = [];
+async function load() {
+  items = (await Lumna.storage.get("reminders")) || [];
+  render();
+}
+async function save() { await Lumna.storage.set("reminders", items); render(); }
+function render() {
+  const list = document.getElementById("list");
+  document.getElementById("empty").style.display = items.length ? "none" : "";
+  list.innerHTML = "";
+  [...items].sort((a, b) => String(a.at).localeCompare(String(b.at))).forEach((item) => {
+    const li = document.createElement("li");
+    if (item.done) li.className = "done";
+    const when = new Date(item.at);
+    li.innerHTML = `<span class="grow"><b></b><small>${isNaN(when) ? item.at : when.toLocaleString("pt-BR")}</small></span>`;
+    li.querySelector("b").textContent = item.text;
+    const del = document.createElement("button");
+    del.textContent = "Apagar"; del.className = "quiet";
+    del.onclick = async () => { items = items.filter((x) => x !== item); await save(); };
+    li.append(del); list.append(li);
+  });
+}
+document.getElementById("add").onsubmit = async (e) => {
+  e.preventDefault();
+  items.push({ text: document.getElementById("text").value.trim(), at: document.getElementById("at").value, done: false });
+  e.target.reset(); await save();
+};
+setInterval(async () => {
+  let changed = false;
+  for (const item of items) {
+    if (!item.done && new Date(item.at) <= new Date()) {
+      item.done = true; changed = true;
+      await Lumna.notify("⏰ Lembrete", item.text);
+    }
+  }
+  if (changed) await save();
+}, 20000);
+load();
+</script>
