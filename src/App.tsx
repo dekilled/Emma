@@ -333,7 +333,7 @@ export default function App() {
       onSettings={settings} area={area} project={project} info={data} nav={nav} onError={fail} reload={reload}
       onCode={(w) => toWork(w).catch(fail)}
       onCommit={(id) => { setCommit(id); if (area === "code") setTab("diff"); else setView("diff"); }}
-      onOpen={(p) => project && show(project, p)} draft={draft} />
+      onOpen={(p) => project && show(project, p)} draft={draft} onDraftUsed={() => setDraft(undefined)} />
   );
 
   return (
